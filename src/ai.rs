@@ -342,6 +342,8 @@ fn pick_best_task(
         let mut best: Option<(usize, u64, u64, u64)> = None;
         for (eid, (cx, cy)) in candidates {
             if eid == usize::MAX { continue; }
+            let hostile = ctx.sim().is_some_and(|s| s.get_entity(eid).is_some_and(|e| e.is_alive() && e.team() != team));
+            if !hostile { continue; }
             let d2 = dist_sq_pos(sx, sy, cx, cy);
             if d2 <= 210_000u64 * 210_000u64 && best.map_or(true, |b| d2 < b.1) {
                 best = Some((eid, d2, cx, cy));
@@ -359,7 +361,12 @@ fn pick_best_task(
             AggressionLevel::Balanced => 220_000,
             AggressionLevel::High => 310_000,
         };
-        if obj.space_spirit_id != usize::MAX {
+        if obj.space_spirit_id != usize::MAX
+            && ctx.sim().is_some_and(|s| {
+                s.get_entity(obj.space_spirit_id)
+                    .is_some_and(|e| e.is_alive() && e.team() != team)
+            })
+        {
             let (px, py) = map_data::SPACE_SPIRIT_POS;
             if dist_sq_pos(sx, sy, px, py) <= contest_range * contest_range {
                 return AiTask::AttackEntity {
@@ -393,6 +400,10 @@ fn pick_best_task(
         && matches!(lane, Some(LaneV1::Bottom) | Some(LaneV1::Support) | Some(LaneV1::Jungle))
         && hp_pct >= 48
         && obj.red_falcon_id != usize::MAX
+        && ctx.sim().is_some_and(|s| {
+            s.get_entity(obj.red_falcon_id)
+                .is_some_and(|e| e.is_alive() && e.team() != team)
+        })
     {
         let contest_range: u64 = match cfg.tactics.river_contest {
             AggressionLevel::Low => 140_000,

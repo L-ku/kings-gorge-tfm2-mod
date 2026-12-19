@@ -12,7 +12,10 @@ use mod_api_stable::{
     StatV1, UnitAttackV1,
 };
 
-use crate::config::{load_global_config, BuffHandoff, DragonFocus, KingsGorgeConfig, SummonerSpell};
+use crate::config::{
+    load_global_config, BuffHandoff, DragonFocus, EarlyJungleStyle, KingsGorgeConfig,
+    StormDragonStyle, SummonerSpell,
+};
 use crate::map_data;
 use crate::map_def::{NEEDS_SDK_EXTRA_CAMPS, NEEDS_SDK_MID_HG};
 use crate::state::{
@@ -68,6 +71,7 @@ struct MatchRuntime {
     /// Space Spirit & Primal Portal
     space_spirit_id: usize,
     space_spirit_respawn: usize,
+    space_spirit_spawns: usize,
     portal_unlocked: bool,
     portal_closed: bool,
     portal_cd_until: usize,
@@ -140,6 +144,7 @@ impl Default for MatchRuntime {
             heal_respawn: [3600; 6],
             space_spirit_id: usize::MAX,
             space_spirit_respawn: 3600,
+            space_spirit_spawns: 0,
             portal_unlocked: false,
             portal_closed: false,
             portal_cd_until: 0,
@@ -282,7 +287,8 @@ impl StableMatchHook for KingsGorgeMatchHook {
                     cancelable: false,
                     attack_type: AttackTypeV1::BaseAttack.code(),
                 };
-                if let Some(eid) = sim.spawn_unit(name, 0, team, pos.0, pos.1, 60 * 60 * 60, &stat, &attack) {
+                let anchor = find_team_anchor_entity(sim, team);
+                if let Some(eid) = sim.spawn_unit(name, anchor, team, pos.0, pos.1, 60 * 60 * 60, &stat, &attack) {
                     rt.mid_hg_id[team] = eid;
                     rt.mid_hg_alive[team] = true;
                 }
@@ -410,17 +416,29 @@ fn apply_initial_structure_tuning(sim: &mut StableSim<'_>, cfg: &KingsGorgeConfi
 }
 
 fn apply_macro_tactics(sim: &mut StableSim<'_>, cfg: &KingsGorgeConfig) {
-    // Map Strategy panel King's Gorge macro choices gently onto Team 0's live macro document
+    // Map Strategy panel King's Gorge macro choices cleanly onto Team 0's live macro document
     match cfg.tactics.dragon_focus {
         DragonFocus::TyrantFirst => {
-            let _ = sim.strategy_set_json(0, "early_serpen", "true");
+            let _ = sim.strategy_set_json(0, "early_serpen", "\"Must\"");
         }
         DragonFocus::OverlordFirst => {
-            let _ = sim.strategy_set_json(0, "early_serpen_top", "true");
+            let _ = sim.strategy_set_json(0, "early_serpen", "\"Giveup\"");
         }
-        DragonFocus::Balanced => {}
+        DragonFocus::Balanced => {
+            let _ = sim.strategy_set_json(0, "early_serpen", "\"Flexible\"");
+        }
     }
-    let _ = (cfg.tactics.early_jungle, cfg.tactics.storm_dragon_style);
+    let jg_val = match cfg.tactics.early_jungle {
+        EarlyJungleStyle::AggressiveInvade => "\"CounterJungle\"",
+        EarlyJungleStyle::ProtectFarm => "\"GrowthAndCover\"",
+        EarlyJungleStyle::Balanced => "\"Ganking\"",
+    };
+    let _ = sim.strategy_set_json(0, "early_jungle", jg_val);
+    let obj_val = match cfg.tactics.storm_dragon_style {
+        StormDragonStyle::AggressiveStart => "\"KillPriority\"",
+        StormDragonStyle::Balanced | StormDragonStyle::SafeSteal => "\"BattlePriority\"",
+    };
+    let _ = sim.strategy_set_json(0, "object_finish", obj_val);
 }
 
 // ==================== 1. RED & BLUE BUFF SYSTEM (猩红石像 & 蔚蓝石像) ====================
@@ -869,19 +887,22 @@ fn tick_extra_jungle_camps(sim: &mut StableSim<'_>, rt: &mut MatchRuntime, cfg: 
             }
         } else if tick >= rt.wolf_respawn[team] {
             let pos = if team == 0 { map_data::WOLF_BLUE } else { map_data::WOLF_RED };
+            let hostile_team = 1 - team;
+            let anchor = find_team_anchor_entity(sim, hostile_team);
             let st = StatV1 {
                 attack: 26 + (tick / 3600) * 4,
                 hp: ((520 + (tick / 3600) * 90) * hp_scale) / 100,
                 defence: 10,
-                move_speed: 650,
+                move_speed: 0,
                 ..Default::default()
             };
             let atk = UnitAttackV1 {
-                attack_ratio: 100, attack: 0, range: 22_000, cooltime: 36, duration: 24,
+                attack_ratio: 100, attack: 0, range: 26_000, cooltime: 36, duration: 24,
                 start_timing: 14, cancelable: false, attack_type: AttackTypeV1::BaseAttack.code(),
             };
-            // Spawn as neutral team 2 so BOTH teams can target & clear it!
-            if let Some(eid) = sim.spawn_unit("kg_wolf", 0, 2, pos.0, pos.1, 60 * 60 * 30, &st, &atk) {
+            // Spawn with opposing team (0 or 1; engine GameData::teams has len 2) and move_speed=0 so
+            // it stays anchored in its alcove and the owning side's jungler cleanly targets & farms it!
+            if let Some(eid) = sim.spawn_unit("kg_wolf", anchor, hostile_team, pos.0, pos.1, 60 * 60 * 30, &st, &atk) {
                 rt.wolf_id[team] = eid;
             }
         }
@@ -897,18 +918,20 @@ fn tick_extra_jungle_camps(sim: &mut StableSim<'_>, rt: &mut MatchRuntime, cfg: 
             }
         } else if tick >= rt.boar_respawn[team] {
             let pos = if team == 0 { map_data::BOAR_BLUE } else { map_data::BOAR_RED };
+            let hostile_team = 1 - team;
+            let anchor = find_team_anchor_entity(sim, hostile_team);
             let st = StatV1 {
                 attack: 28 + (tick / 3600) * 4,
                 hp: ((580 + (tick / 3600) * 100) * hp_scale) / 100,
                 defence: 12,
-                move_speed: 620,
+                move_speed: 0,
                 ..Default::default()
             };
             let atk = UnitAttackV1 {
-                attack_ratio: 100, attack: 0, range: 22_000, cooltime: 36, duration: 24,
+                attack_ratio: 100, attack: 0, range: 26_000, cooltime: 36, duration: 24,
                 start_timing: 14, cancelable: false, attack_type: AttackTypeV1::BaseAttack.code(),
             };
-            if let Some(eid) = sim.spawn_unit("kg_boar", 0, 2, pos.0, pos.1, 60 * 60 * 30, &st, &atk) {
+            if let Some(eid) = sim.spawn_unit("kg_boar", anchor, hostile_team, pos.0, pos.1, 60 * 60 * 30, &st, &atk) {
                 rt.boar_id[team] = eid;
             }
         }
@@ -954,19 +977,22 @@ fn tick_space_spirit(
         }
     } else if tick >= rt.space_spirit_respawn && tick < cfg.sec_to_ticks(240) {
         let pos = map_data::SPACE_SPIRIT_POS;
+        let hostile_team = if rt.space_spirit_spawns % 2 == 0 { 1 } else { 0 };
+        let anchor = find_team_anchor_entity(sim, hostile_team);
         let st = StatV1 {
             attack: 12,
             hp: ((560 + (tick / 3600) * 85) * cfg.tuning.jungle_hp_pct as usize) / 100,
             defence: 8,
-            move_speed: 680,
+            move_speed: 0,
             ..Default::default()
         };
         let atk = UnitAttackV1 {
-            attack_ratio: 100, attack: 0, range: 20_000, cooltime: 45, duration: 24,
+            attack_ratio: 100, attack: 0, range: 24_000, cooltime: 45, duration: 24,
             start_timing: 12, cancelable: false, attack_type: AttackTypeV1::BaseAttack.code(),
         };
-        if let Some(eid) = sim.spawn_unit("kg_space_spirit", 0, 2, pos.0, pos.1, 60 * 60 * 5, &st, &atk) {
+        if let Some(eid) = sim.spawn_unit("kg_space_spirit", anchor, hostile_team, pos.0, pos.1, 60 * 60 * 5, &st, &atk) {
             rt.space_spirit_id = eid;
+            rt.space_spirit_spawns += 1;
         }
     }
 }
@@ -1031,18 +1057,20 @@ fn tick_red_falcon(sim: &mut StableSim<'_>, rt: &mut MatchRuntime, cfg: &KingsGo
     if !rt.red_falcon_spawned && tick >= spawn_tick {
         rt.red_falcon_spawned = true;
         let pos = map_data::RED_FALCON_POS;
+        let hostile_team = 0; // Symmetric counterpart to Blue-hostile Space Spirit
+        let anchor = find_team_anchor_entity(sim, hostile_team);
         let st = StatV1 {
             attack: 22,
             hp: (560 * cfg.tuning.jungle_hp_pct as usize) / 100,
             defence: 10,
-            move_speed: 700,
+            move_speed: 0,
             ..Default::default()
         };
         let atk = UnitAttackV1 {
-            attack_ratio: 100, attack: 0, range: 26_000, cooltime: 40, duration: 24,
+            attack_ratio: 100, attack: 0, range: 28_000, cooltime: 40, duration: 24,
             start_timing: 14, cancelable: false, attack_type: AttackTypeV1::BaseAttack.code(),
         };
-        if let Some(eid) = sim.spawn_unit("kg_red_falcon", 0, 2, pos.0, pos.1, 60 * 60 * 6, &st, &atk) {
+        if let Some(eid) = sim.spawn_unit("kg_red_falcon", anchor, hostile_team, pos.0, pos.1, 60 * 60 * 6, &st, &atk) {
             rt.red_falcon_id = eid;
         }
     } else if rt.red_falcon_id != usize::MAX {
@@ -1298,8 +1326,9 @@ fn spawn_lane_vanguards(sim: &mut StableSim<'_>, team: usize, tick: usize, is_st
         attack_ratio: 100, attack: 0, range: 36_000, cooltime: 44, duration: 24,
         start_timing: 14, cancelable: false, attack_type: AttackTypeV1::BaseAttack.code(),
     };
+    let anchor = find_team_anchor_entity(sim, team);
     for (x, y) in spawns {
-        let _ = sim.spawn_unit(name, 0, team, x, y, 60 * 150, &st, &ua);
+        let _ = sim.spawn_unit(name, anchor, team, x, y, 60 * 150, &st, &ua);
     }
 }
 
@@ -1355,7 +1384,8 @@ fn tick_siege_and_super_waves(sim: &mut StableSim<'_>, rt: &mut MatchRuntime, cf
                 start_timing: 14, cancelable: false, attack_type: AttackTypeV1::BaseAttack.code(),
             };
             let (x, y) = spawns[lane_i];
-            let _ = sim.spawn_unit(name, 0, team, x, y, 60 * 120, &st, &ua);
+            let anchor = find_team_anchor_entity(sim, team);
+            let _ = sim.spawn_unit(name, anchor, team, x, y, 60 * 120, &st, &ua);
         }
     }
 }
@@ -1457,6 +1487,25 @@ fn sync_bus_state(sim: &StableSim<'_>, rt: &MatchRuntime, tick: usize, publish_r
             if rt.red_camp_alive[1] { 0 } else { (rt.red_camp_respawn[1].saturating_sub(tick) / 60) as u32 },
         ],
     };
+}
+
+fn find_team_anchor_entity(sim: &StableSim<'_>, team: usize) -> usize {
+    for i in 0..sim.entity_count() {
+        if let Some(e) = sim.entity_at(i) {
+            if e.team() == team && e.kind() == Some(EntityKindV1::Nexus) {
+                return e.id();
+            }
+        }
+    }
+    for i in 0..sim.champion_count() {
+        let cid = sim.champion_id_at(i);
+        if let Some(e) = sim.get_entity(cid) {
+            if e.team() == team {
+                return cid;
+            }
+        }
+    }
+    0
 }
 
 fn find_nearest_alive_champion(sim: &StableSim<'_>, pos: (u64, u64), max_r: u64) -> Option<(usize, usize)> {

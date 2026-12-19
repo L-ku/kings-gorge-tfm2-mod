@@ -242,4 +242,20 @@ mod tests {
         assert_eq!(&b.name_buf[..b.name_len], b"kg_blue_buff");
         assert_eq!(b.duration_tick, 4200);
     }
+
+    #[test]
+    fn map_def_grid_schema_detection_and_formatting() {
+        use crate::map_def::{detect_grid_schema, format_grid_for_schema, GridSchema};
+        assert_eq!(detect_grid_schema("[[3,10],[3,11]]"), GridSchema::CoordPairs);
+        assert_eq!(detect_grid_schema("[[[0,3],[0,4]],[[3,0]]]"), GridSchema::CoordClusters);
+        assert_eq!(detect_grid_schema("[[0,0,0,0,0,0,0,0,0,0]]"), GridSchema::UsizeGrid30);
+        assert_eq!(detect_grid_schema("[[false,false,true]]"), GridSchema::BoolGrid30);
+
+        let w_pairs = format_grid_for_schema(&map_data::WALL_COL_BITS, GridSchema::CoordPairs, false);
+        assert!(w_pairs.starts_with("[[") && !w_pairs.contains("false"));
+        let b_clusters = format_grid_for_schema(&map_data::BUSH_COL_BITS, GridSchema::CoordClusters, true);
+        assert!(b_clusters.starts_with("[[[") && !b_clusters.contains("false"));
+        let b_ugrid = format_grid_for_schema(&map_data::BUSH_COL_BITS, GridSchema::UsizeGrid30, true);
+        assert!(b_ugrid.starts_with("[[0,0,0,1,1,1,0"));
+    }
 }
