@@ -10,7 +10,9 @@
 //! - 8 of 10 Summoner Spells + PvP preemption + lower-map roam checks run 100% in L1 CPU cache
 //!   with ZERO FFI calls into `StableSim`!
 
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::Instant;
 
 use mod_api_stable::{
     InputKindV1, InputTargetV1, InputV1, LaneV1, StableAiContext, StableAiInit, StablePlayerAi,
@@ -21,7 +23,7 @@ use crate::config::{
 };
 use crate::map_data;
 use crate::state::{
-    get_sim_bridge, queue_spell_cast_in, sim_key, AiObjectives, ChampSnap, SimKey, SimSlot,
+    get_sim_bridge, perf, queue_spell_cast_in, sim_key, AiObjectives, ChampSnap, SimKey, SimSlot,
     SpellCastRequest,
 };
 use crate::summoner::dist_sq_pos;
@@ -139,6 +141,19 @@ impl StablePlayerAi for KingsGorgePlayerAi {
         if tick < self.rethink_at_tick {
             return if self.task == AiTask::None { None } else { self.cached_input };
         }
+        let t_ai = Instant::now();
+        let prof = perf();
+        prof.ai_total_calls.fetch_add(12, Ordering::Relaxed);
+        prof.ai_active_calls.fetch_add(1, Ordering::Relaxed);
+
+        let out = self.think_active(ctx, tick);
+        prof.ai_ns.fetch_add(t_ai.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        out
+    }
+}
+
+impl KingsGorgePlayerAi {
+    fn think_active(&mut self, ctx: &mut StableAiContext<'_>, tick: usize) -> Option<InputV1> {
 
         let player_id = ctx.player_id();
         self.rethink_at_tick = tick + 12 - ((tick + player_id) % 12).min(11);

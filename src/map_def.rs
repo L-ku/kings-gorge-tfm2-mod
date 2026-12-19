@@ -56,20 +56,21 @@ fn bit_set(bits: &[u32; 30], x: usize, y: usize) -> bool {
 }
 
 /// Group 4-connected bush tiles into cluster IDs (1..=K) and coordinate lists.
+/// Returns `ids[y][x]` (row-major `[y][x]`, matching TFM2's `MapDef` 30x30 JSON layout!).
 fn compute_clusters(bits: &[u32; 30]) -> ([[usize; 30]; 30], Vec<Vec<(usize, usize)>>) {
     let mut ids = [[0usize; 30]; 30];
     let mut clusters = Vec::new();
     let mut next_id = 1usize;
-    for x in 0..30 {
-        for y in 0..30 {
-            if !bit_set(bits, x, y) || ids[x][y] != 0 {
+    for y in 0..30 {
+        for x in 0..30 {
+            if !bit_set(bits, x, y) || ids[y][x] != 0 {
                 continue;
             }
             let cid = next_id;
             next_id += 1;
             let mut cells = Vec::new();
             let mut q = VecDeque::new();
-            ids[x][y] = cid;
+            ids[y][x] = cid;
             q.push_back((x, y));
             while let Some((cx, cy)) = q.pop_front() {
                 cells.push((cx, cy));
@@ -78,8 +79,8 @@ fn compute_clusters(bits: &[u32; 30]) -> ([[usize; 30]; 30], Vec<Vec<(usize, usi
                     let ny = cy as i32 + dy;
                     if (0..30).contains(&nx) && (0..30).contains(&ny) {
                         let (ux, uy) = (nx as usize, ny as usize);
-                        if bit_set(bits, ux, uy) && ids[ux][uy] == 0 {
-                            ids[ux][uy] = cid;
+                        if bit_set(bits, ux, uy) && ids[uy][ux] == 0 {
+                            ids[uy][ux] = cid;
                             q.push_back((ux, uy));
                         }
                     }
@@ -92,16 +93,17 @@ fn compute_clusters(bits: &[u32; 30]) -> ([[usize; 30]; 30], Vec<Vec<(usize, usi
 }
 
 /// Format 30x30 bitmask according to the host's exact detected serde schema.
+/// Note: TFM2 `MapDef` 30x30 grids (`walls`, `bushes`, `regions`) are row-major `[y][x]`!
 pub fn format_grid_for_schema(bits: &[u32; 30], schema: GridSchema, use_cluster_ids: bool) -> String {
     match schema {
         GridSchema::BoolGrid30 => {
             let mut out = String::with_capacity(6000);
             out.push('[');
-            for x in 0..30 {
-                if x > 0 { out.push(','); }
+            for y in 0..30 {
+                if y > 0 { out.push(','); }
                 out.push('[');
-                for y in 0..30 {
-                    if y > 0 { out.push(','); }
+                for x in 0..30 {
+                    if x > 0 { out.push(','); }
                     out.push_str(if bit_set(bits, x, y) { "true" } else { "false" });
                 }
                 out.push(']');
@@ -117,13 +119,13 @@ pub fn format_grid_for_schema(bits: &[u32; 30], schema: GridSchema, use_cluster_
             };
             let mut out = String::with_capacity(2400);
             out.push('[');
-            for x in 0..30 {
-                if x > 0 { out.push(','); }
+            for y in 0..30 {
+                if y > 0 { out.push(','); }
                 out.push('[');
-                for y in 0..30 {
-                    if y > 0 { out.push(','); }
+                for x in 0..30 {
+                    if x > 0 { out.push(','); }
                     let v = if use_cluster_ids {
-                        ids[x][y]
+                        ids[y][x]
                     } else if bit_set(bits, x, y) {
                         1
                     } else {
@@ -266,6 +268,7 @@ impl StableMapCustomizer for KingsGorgeMapCustomizer {
         if mode != Some(GameModeKindV1::Moba) {
             return;
         }
+        let t0 = std::time::Instant::now();
 
         maybe_write_schema_diag(doc);
 
@@ -291,6 +294,9 @@ impl StableMapCustomizer for KingsGorgeMapCustomizer {
             if payload.apply_camps {
                 let _ = doc.set_json("camps", map_data::CAMPS_NATIVE_JSON);
             }
+            let p = crate::state::perf();
+            p.customize_calls.fetch_add(1, Ordering::Relaxed);
+            p.customize_ns.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
             return;
         }
 
@@ -328,5 +334,8 @@ impl StableMapCustomizer for KingsGorgeMapCustomizer {
             let _ = std::fs::create_dir_all(p);
         }
         let _ = std::fs::write(diag_path, log);
+        let p = crate::state::perf();
+        p.customize_calls.fetch_add(1, Ordering::Relaxed);
+        p.customize_ns.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
     }
 }

@@ -259,20 +259,30 @@ mod tests {
         let b_ugrid = format_grid_for_schema(&map_data::BUSH_COL_BITS, GridSchema::UsizeGrid30, true);
         assert!(b_ugrid.starts_with("[[") && b_ugrid.ends_with("]]"));
         assert!(!b_ugrid.contains("false") && !b_ugrid.contains("true"));
-        // Verify exact 30x30 integer grid where non-zero cluster IDs match BUSH_COL_BITS
+        // Verify exact 30x30 row-major [y][x] integer grid matching TFM2 MapDef schema
         let rows: Vec<&str> = b_ugrid[2..b_ugrid.len() - 2].split("],[").collect();
         assert_eq!(rows.len(), 30);
         let mut max_cluster = 0usize;
-        for (x, row) in rows.iter().enumerate() {
+        for (y, row) in rows.iter().enumerate() {
             let vals: Vec<usize> = row.split(',').map(|s| s.parse().unwrap()).collect();
             assert_eq!(vals.len(), 30);
-            for (y, &v) in vals.iter().enumerate() {
+            for (x, &v) in vals.iter().enumerate() {
                 let is_b = (map_data::BUSH_COL_BITS[x] >> y) & 1 != 0;
                 assert_eq!(v > 0, is_b);
                 max_cluster = max_cluster.max(v);
             }
         }
         assert!(max_cluster >= 10, "expected >=10 distinct bush clusters, got {max_cluster}");
+
+        // Verify REGIONS_JSON is row-major [y][x]: row 0 ends at Red Nexus (26), row 29 starts at Blue Nexus (0)!
+        let r_rows: Vec<&str> = map_data::REGIONS_JSON[2..map_data::REGIONS_JSON.len() - 2]
+            .split("],[")
+            .collect();
+        assert_eq!(r_rows.len(), 30);
+        let row0: Vec<usize> = r_rows[0].split(',').map(|s| s.parse().unwrap()).collect();
+        let row29: Vec<usize> = r_rows[29].split(',').map(|s| s.parse().unwrap()).collect();
+        assert_eq!(row0[29], 26, "top-right (y=0,x=29) must be Red Nexus region 26");
+        assert_eq!(row29[0], 0, "bottom-left (y=29,x=0) must be Blue Nexus region 0");
     }
 
     #[test]

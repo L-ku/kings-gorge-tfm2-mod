@@ -345,6 +345,131 @@ pub fn queue_spell_cast_in(slot: &SimSlot, req: SpellCastRequest) {
     }
 }
 
+// ==================== ULTRA-LIGHTWEIGHT NANOSECOND SELF-PROFILER ====================
+
+pub struct PerfCounters {
+    pub customize_ns: AtomicU64,
+    pub customize_calls: AtomicU64,
+    pub start_ns: AtomicU64,
+    pub start_calls: AtomicU64,
+    pub tick_ns: AtomicU64,
+    pub tick_active_calls: AtomicU64,
+    pub tick_total_calls: AtomicU64,
+    pub ai_ns: AtomicU64,
+    pub ai_active_calls: AtomicU64,
+    pub ai_total_calls: AtomicU64,
+    pub matches_done: AtomicU64,
+    pub sum_end_ticks: AtomicU64,
+    pub min_end_tick: AtomicU64,
+    pub max_end_tick: AtomicU64,
+    pub sum_wall_ms: AtomicU64,
+    pub max_entity_slots: AtomicU64,
+    pub max_alive_entities: AtomicU64,
+    pub last_flush_ms: AtomicU64,
+}
+
+static PERF: OnceLock<PerfCounters> = OnceLock::new();
+static PERF_EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
+
+#[inline]
+pub fn perf() -> &'static PerfCounters {
+    PERF.get_or_init(|| PerfCounters {
+        customize_ns: AtomicU64::new(0),
+        customize_calls: AtomicU64::new(0),
+        start_ns: AtomicU64::new(0),
+        start_calls: AtomicU64::new(0),
+        tick_ns: AtomicU64::new(0),
+        tick_active_calls: AtomicU64::new(0),
+        tick_total_calls: AtomicU64::new(0),
+        ai_ns: AtomicU64::new(0),
+        ai_active_calls: AtomicU64::new(0),
+        ai_total_calls: AtomicU64::new(0),
+        matches_done: AtomicU64::new(0),
+        sum_end_ticks: AtomicU64::new(0),
+        min_end_tick: AtomicU64::new(u64::MAX),
+        max_end_tick: AtomicU64::new(0),
+        sum_wall_ms: AtomicU64::new(0),
+        max_entity_slots: AtomicU64::new(0),
+        max_alive_entities: AtomicU64::new(0),
+        last_flush_ms: AtomicU64::new(0),
+    })
+}
+
+pub fn record_completed_match(
+    end_tick: usize,
+    wall_ms: u64,
+    max_slots: usize,
+    max_alive: usize,
+    peak_concurrent: usize,
+) {
+    if end_tick < 600 {
+        return;
+    }
+    let p = perf();
+    let n = p.matches_done.fetch_add(1, Ordering::Relaxed) + 1;
+    p.sum_end_ticks.fetch_add(end_tick as u64, Ordering::Relaxed);
+    p.min_end_tick.fetch_min(end_tick as u64, Ordering::Relaxed);
+    p.max_end_tick.fetch_max(end_tick as u64, Ordering::Relaxed);
+    p.sum_wall_ms.fetch_add(wall_ms, Ordering::Relaxed);
+    p.max_entity_slots.fetch_max(max_slots as u64, Ordering::Relaxed);
+    p.max_alive_entities.fetch_max(max_alive as u64, Ordering::Relaxed);
+
+    // Flush summary at most once every 1500ms (or on very first completed match)
+    let now_ms = PERF_EPOCH.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64;
+    let prev = p.last_flush_ms.load(Ordering::Relaxed);
+    if n > 1 && now_ms.saturating_sub(prev) < 1500 {
+        return;
+    }
+    if p.last_flush_ms.compare_exchange(prev, now_ms, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+        return;
+    }
+
+    let avg_tick = p.sum_end_ticks.load(Ordering::Relaxed) / n;
+    let avg_wall = p.sum_wall_ms.load(Ordering::Relaxed) / n;
+    let c_ms = p.customize_ns.load(Ordering::Relaxed) as f64 / 1_000_000.0;
+    let s_ms = p.start_ns.load(Ordering::Relaxed) as f64 / 1_000_000.0;
+    let t_ms = p.tick_ns.load(Ordering::Relaxed) as f64 / 1_000_000.0;
+    let a_ms = p.ai_ns.load(Ordering::Relaxed) as f64 / 1_000_000.0;
+    let total_kg = c_ms + s_ms + t_ms + a_ms;
+
+    let report = format!(
+        "matches_done={} peak_concurrent={} max_entity_slots={} max_alive_entities={}\n\
+         avg_end_tick={} ({:.1}s) min_end_tick={} max_end_tick={} avg_match_wall_ms={}\n\
+         kings_gorge_self_cpu_ms (cumulative across all threads):\n\
+           map_customize = {:.2} ms ({} calls)\n\
+           match_start   = {:.2} ms ({} calls)\n\
+           match_tick    = {:.2} ms ({} active / {} total)\n\
+           player_ai     = {:.2} ms ({} active / {} total)\n\
+           TOTAL_KG_CPU  = {:.2} ms (avg {:.2} ms/match)\n",
+        n,
+        peak_concurrent,
+        p.max_entity_slots.load(Ordering::Relaxed),
+        p.max_alive_entities.load(Ordering::Relaxed),
+        avg_tick,
+        avg_tick as f64 / 60.0,
+        p.min_end_tick.load(Ordering::Relaxed),
+        p.max_end_tick.load(Ordering::Relaxed),
+        avg_wall,
+        c_ms,
+        p.customize_calls.load(Ordering::Relaxed),
+        s_ms,
+        p.start_calls.load(Ordering::Relaxed),
+        t_ms,
+        p.tick_active_calls.load(Ordering::Relaxed),
+        p.tick_total_calls.load(Ordering::Relaxed),
+        a_ms,
+        p.ai_active_calls.load(Ordering::Relaxed),
+        p.ai_total_calls.load(Ordering::Relaxed),
+        total_kg,
+        total_kg / n as f64,
+    );
+    let path = crate::config::config_path().with_file_name("perf_diag.txt");
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(path, report);
+}
+
 // ==================== VISIBLE CLIENT HUD / AUDIO / VFX BUS (NEVER TOUCHED BY BACKGROUND SIMS!) ====================
 
 pub struct SharedBus {

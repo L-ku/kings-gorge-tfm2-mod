@@ -15,7 +15,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
@@ -25,15 +25,15 @@ use mod_api_stable::{
 };
 
 use crate::config::{
-    config_path, load_global_config, BuffHandoff, DragonFocus, EarlyJungleStyle, KingsGorgeConfig,
+    load_global_config, BuffHandoff, DragonFocus, EarlyJungleStyle, KingsGorgeConfig,
     StormDragonStyle, SummonerSpell,
 };
 use crate::map_data;
 use crate::map_def::{NEEDS_SDK_EXTRA_CAMPS, NEEDS_SDK_MID_HG};
 use crate::state::{
-    bus, mark_hud_data, push_banner, push_sfx, push_vfx, register_sim_bridge, remove_sim_bridge,
-    sim_key, BannerEvent, BuffVisual, ChampSnap, DragonPhase, PortalVisual, RenderSnapshot, SimKey,
-    SimSlot, VfxEvent, VfxKind, VisionVisual,
+    bus, mark_hud_data, perf, push_banner, push_sfx, push_vfx, record_completed_match,
+    register_sim_bridge, remove_sim_bridge, sim_key, BannerEvent, BuffVisual, ChampSnap,
+    DragonPhase, PortalVisual, RenderSnapshot, SimKey, SimSlot, VfxEvent, VfxKind, VisionVisual,
 };
 use crate::summoner::{dist_sq_pos, execute_spell, make_timed_buff, resolve_lane_spell};
 
@@ -98,11 +98,11 @@ impl UnifiedScan {
 
 struct MatchRuntime {
     seq: u64,
-    key: SimKey,
     started_at: Instant,
+    last_tick_at: Instant,
     last_tick: usize,
-    seed_at_start: u64,
     max_entities: usize,
+    max_alive_entities: usize,
     match_active: bool,
     cfg: KingsGorgeConfig,
     bridge: Arc<SimSlot>,
@@ -198,14 +198,15 @@ struct MatchRuntime {
 }
 
 impl MatchRuntime {
-    fn new(seq: u64, key: SimKey, seed: u64, cfg: KingsGorgeConfig, bridge: Arc<SimSlot>) -> Self {
+    fn new(seq: u64, cfg: KingsGorgeConfig, bridge: Arc<SimSlot>) -> Self {
+        let now = Instant::now();
         Self {
             seq,
-            key,
-            started_at: Instant::now(),
+            started_at: now,
+            last_tick_at: now,
             last_tick: 0,
-            seed_at_start: seed,
             max_entities: 0,
+            max_alive_entities: 0,
             match_active: true,
             cfg,
             bridge,
@@ -280,7 +281,6 @@ impl MatchRuntime {
 
 static NEXT_RT_SEQ: AtomicU64 = AtomicU64::new(1);
 static PEAK_CONCURRENT_SIMS: AtomicUsize = AtomicUsize::new(0);
-static WROTE_PERF_DIAG: AtomicBool = AtomicBool::new(false);
 
 type RtHandle = (Arc<SimSlot>, Arc<Mutex<MatchRuntime>>);
 
@@ -359,15 +359,23 @@ impl StableMatchHook for KingsGorgeMatchHook {
         if sim.player_count() != 10 {
             return;
         }
+        let t_start = Instant::now();
 
         // If this worker thread previously finished a match whose final tick wasn't a multiple of 12,
-        // flush its one-time perf_diag cleanly and remove it from the map!
+        // flush its exact wall-clock duration (using `last_tick_at - started_at`, NOT idle gap!)
         let prev_key = TL_RT.with(|cell| {
             let b = cell.borrow();
             if let Some((pk, (_, prev_rt))) = b.as_ref() {
                 if let Ok(g) = prev_rt.try_lock() {
                     if g.last_tick >= 600 {
-                        maybe_write_perf_diag(g.key, &g, g.last_tick);
+                        let wall = g.last_tick_at.saturating_duration_since(g.started_at).as_millis() as u64;
+                        record_completed_match(
+                            g.last_tick,
+                            wall,
+                            g.max_entities,
+                            g.max_alive_entities,
+                            PEAK_CONCURRENT_SIMS.load(Ordering::Relaxed),
+                        );
                         return Some(*pk);
                     }
                 }
@@ -382,7 +390,7 @@ impl StableMatchHook for KingsGorgeMatchHook {
         let cfg = load_global_config();
         let seq = NEXT_RT_SEQ.fetch_add(1, Ordering::Relaxed);
         let bridge = register_sim_bridge(key);
-        let mut rt = MatchRuntime::new(seq, key, sim.seed(), cfg.clone(), bridge.clone());
+        let mut rt = MatchRuntime::new(seq, cfg.clone(), bridge.clone());
 
         // Scale initial spawn clocks cleanly to match vanilla TFM2's fast 4–7 min pace!
         let camp_first = 600; // 10s (aligned with vanilla-paced game_setting.game_setting)
@@ -483,16 +491,22 @@ impl StableMatchHook for KingsGorgeMatchHook {
         TL_RT.with(|cell| {
             *cell.borrow_mut() = Some((key, (bridge, rt_arc)));
         });
+        let p = perf();
+        p.start_calls.fetch_add(1, Ordering::Relaxed);
+        p.start_ns.fetch_add(t_start.elapsed().as_nanos() as u64, Ordering::Relaxed);
     }
 
     fn on_match_tick(&self, sim: &mut StableSim<'_>, rng_seed: u64) {
         // ULTRA-FAST DETERMINISTIC GATE:
-        // 11 out of 12 ticks (91.7% of the entire match!) exit after ONE single integer check:
-        // ZERO sim_origin, ZERO seed, ZERO is_end, ZERO Arc clone, ZERO mutex lock!
+        // 11 out of 12 ticks (91.7% of the entire match!) exit after ONE single integer check!
         let tick = sim.tick();
         if tick % 12 != 0 {
             return;
         }
+        let t0 = Instant::now();
+        let p = perf();
+        p.tick_total_calls.fetch_add(12, Ordering::Relaxed);
+        p.tick_active_calls.fetch_add(1, Ordering::Relaxed);
 
         let key = sim_key(sim);
         let Some((bridge, rt_arc)) = self.lookup_rt(key) else {
@@ -504,6 +518,7 @@ impl StableMatchHook for KingsGorgeMatchHook {
             return;
         }
         rt.last_tick = tick;
+        rt.last_tick_at = t0;
         let visible = is_visible_sim(sim);
 
         // 1. Execute queued Summoner Spells (isolated per-sim, 5 Hz = <=0.2s deterministic response!)
@@ -586,37 +601,21 @@ impl StableMatchHook for KingsGorgeMatchHook {
 
         // 6. Publish cached champion snapshot + AI objectives to THIS sim's isolated bridge (and HUD ONLY if visible!)
         sync_bus_state(&rt, tick, visible);
+        p.tick_ns.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
 
         if sim.is_end() {
-            maybe_write_perf_diag(key, &rt, tick);
+            let wall = rt.started_at.elapsed().as_millis() as u64;
+            record_completed_match(
+                tick,
+                wall,
+                rt.max_entities,
+                rt.max_alive_entities,
+                PEAK_CONCURRENT_SIMS.load(Ordering::Relaxed),
+            );
             drop(rt);
             self.remove_rt(key);
         }
     }
-}
-
-fn maybe_write_perf_diag(key: SimKey, rt: &MatchRuntime, end_tick: usize) {
-    if end_tick < 600 || WROTE_PERF_DIAG.swap(true, Ordering::Relaxed) {
-        return;
-    }
-    let elapsed_ms = rt.started_at.elapsed().as_millis();
-    let report = format!(
-        "origin_kind={} match_id={} set_index={} seed_start={}\nend_tick={} sim_sec={:.1} wall_ms={} max_entities={} peak_concurrent_sims={}\n",
-        key.origin_kind,
-        key.match_id,
-        key.set_index,
-        rt.seed_at_start,
-        end_tick,
-        end_tick as f64 / 60.0,
-        elapsed_ms,
-        rt.max_entities,
-        PEAK_CONCURRENT_SIMS.load(Ordering::Relaxed),
-    );
-    let p = config_path().with_file_name("perf_diag.txt");
-    if let Some(dir) = p.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let _ = std::fs::write(p, report);
 }
 
 #[inline]
@@ -668,12 +667,14 @@ fn run_unified_entity_scan(sim: &StableSim<'_>, rt: &mut MatchRuntime) {
     }
 
     rt.scan.reset();
+    let mut alive_cnt = 0usize;
 
     for i in 0..e_cnt {
         let Some(e) = sim.entity_at(i) else { continue };
         if !e.is_alive() {
             continue;
         }
+        alive_cnt += 1;
         let kind = e.kind();
         let team = e.team();
         let (ex, ey) = e.pos();
@@ -742,6 +743,9 @@ fn run_unified_entity_scan(sim: &StableSim<'_>, rt: &mut MatchRuntime) {
         }
     }
 
+    if alive_cnt > rt.max_alive_entities {
+        rt.max_alive_entities = alive_cnt;
+    }
     rt.mid_hg_enemy_near = rt.scan.mid_hg_enemy_near;
 }
 
