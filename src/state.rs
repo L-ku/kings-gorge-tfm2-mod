@@ -48,6 +48,37 @@ pub struct BannerEvent {
     pub voice_key: &'static str,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VfxKind {
+    RedBuffBurn,
+    TyrantLightning,
+    ShadowLightning,
+    StormThunder,
+    Flash,
+    Smite,
+    Execute,
+    Heal,
+    Stun,
+    Purify,
+    Weaken,
+    Disrupt,
+    Frenzy,
+    Sprint,
+    PortalTeleport,
+    HealPackPickup,
+    MidTowerShot,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct VfxEvent {
+    pub kind: VfxKind,
+    pub x1: u64,
+    pub y1: u64,
+    pub x2: u64,
+    pub y2: u64,
+    pub team: u8,
+}
+
 #[derive(Clone, Debug)]
 pub struct RenderSnapshot {
     pub active: bool,
@@ -129,6 +160,7 @@ pub struct SharedBus {
     pub pending_spells: Vec<SpellCastRequest>,
     pub banners: VecDeque<BannerEvent>,
     pub pending_sfx: VecDeque<&'static str>,
+    pub pending_vfx: VecDeque<VfxEvent>,
 }
 
 impl Default for SharedBus {
@@ -146,6 +178,7 @@ impl Default for SharedBus {
             pending_spells: Vec::with_capacity(16),
             banners: VecDeque::with_capacity(16),
             pending_sfx: VecDeque::with_capacity(8),
+            pending_vfx: VecDeque::with_capacity(48),
         }
     }
 }
@@ -171,6 +204,15 @@ pub fn push_sfx(key: &'static str) {
             b.pending_sfx.pop_front();
         }
         b.pending_sfx.push_back(key);
+    }
+}
+
+pub fn push_vfx(ev: VfxEvent) {
+    if let Ok(mut b) = bus().lock() {
+        if b.pending_vfx.len() >= 48 {
+            b.pending_vfx.pop_front();
+        }
+        b.pending_vfx.push_back(ev);
     }
 }
 

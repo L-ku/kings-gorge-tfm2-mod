@@ -6,7 +6,7 @@ use mod_api_stable::{
 
 use crate::config::{KingsGorgeConfig, SummonerSpell};
 use crate::map_data;
-use crate::state::{push_sfx, SpellCastRequest};
+use crate::state::{push_sfx, push_vfx, SpellCastRequest, VfxEvent, VfxKind};
 
 pub fn make_timed_buff(name: &str, ticks: usize) -> BuffV1 {
     let mut b = BuffV1::default();
@@ -107,6 +107,7 @@ pub fn execute_spell(sim: &mut StableSim<'_>, req: &SpellCastRequest, _cfg: &Kin
             sim.entity_set_pos(req.caster_entity, sx, sy);
             if visible {
                 push_sfx("kg_flash");
+                push_vfx(VfxEvent { kind: VfxKind::Flash, x1: cx, y1: cy, x2: sx, y2: sy, team: caster_team as u8 });
             }
             true
         }
@@ -116,6 +117,7 @@ pub fn execute_spell(sim: &mut StableSim<'_>, req: &SpellCastRequest, _cfg: &Kin
             if !target.is_alive() {
                 return false;
             }
+            let (tx, ty) = target.pos();
             let is_champ = target.is_champion();
             let dmg = if is_champ {
                 // Chilling Smite vs hero: moderate true damage + 2s slow
@@ -132,6 +134,7 @@ pub fn execute_spell(sim: &mut StableSim<'_>, req: &SpellCastRequest, _cfg: &Kin
             }
             if visible {
                 push_sfx("kg_smite");
+                push_vfx(VfxEvent { kind: VfxKind::Smite, x1: cx, y1: cy, x2: tx, y2: ty, team: caster_team as u8 });
             }
             true
         }
@@ -161,6 +164,7 @@ pub fn execute_spell(sim: &mut StableSim<'_>, req: &SpellCastRequest, _cfg: &Kin
             }
             if hit_any && visible {
                 push_sfx("kg_execute");
+                push_vfx(VfxEvent { kind: VfxKind::Execute, x1: cx, y1: cy, x2: cx, y2: cy, team: caster_team as u8 });
             }
             hit_any
         }
@@ -170,6 +174,9 @@ pub fn execute_spell(sim: &mut StableSim<'_>, req: &SpellCastRequest, _cfg: &Kin
             b.cc_immune = true;
             b.move_speed_mult = 20;
             sim.add_buff(req.caster_entity, &b);
+            if visible {
+                push_vfx(VfxEvent { kind: VfxKind::Purify, x1: cx, y1: cy, x2: cx, y2: cy, team: caster_team as u8 });
+            }
             true
         }
         SummonerSpell::Heal => {
@@ -192,6 +199,9 @@ pub fn execute_spell(sim: &mut StableSim<'_>, req: &SpellCastRequest, _cfg: &Kin
                 let mut haste = make_timed_buff("kg_heal_haste", 120);
                 haste.move_speed_mult = 15;
                 sim.add_buff(aid, &haste);
+            }
+            if visible {
+                push_vfx(VfxEvent { kind: VfxKind::Heal, x1: cx, y1: cy, x2: cx, y2: cy, team: caster_team as u8 });
             }
             true
         }
@@ -219,6 +229,9 @@ pub fn execute_spell(sim: &mut StableSim<'_>, req: &SpellCastRequest, _cfg: &Kin
                 debuff.magic_power_mult = -25;
                 sim.add_buff(eid, &debuff);
             }
+            if visible {
+                push_vfx(VfxEvent { kind: VfxKind::Weaken, x1: cx, y1: cy, x2: cx, y2: cy, team: caster_team as u8 });
+            }
             true
         }
         SummonerSpell::Frenzy => {
@@ -229,6 +242,9 @@ pub fn execute_spell(sim: &mut StableSim<'_>, req: &SpellCastRequest, _cfg: &Kin
             b.vamp = 25;
             b.toughness = 25;
             sim.add_buff(req.caster_entity, &b);
+            if visible {
+                push_vfx(VfxEvent { kind: VfxKind::Frenzy, x1: cx, y1: cy, x2: cx, y2: cy, team: caster_team as u8 });
+            }
             true
         }
         SummonerSpell::Sprint => {
@@ -236,6 +252,9 @@ pub fn execute_spell(sim: &mut StableSim<'_>, req: &SpellCastRequest, _cfg: &Kin
             b.move_speed_mult = 30;
             b.toughness = 35;
             sim.add_buff(req.caster_entity, &b);
+            if visible {
+                push_vfx(VfxEvent { kind: VfxKind::Sprint, x1: cx, y1: cy, x2: cx, y2: cy, team: caster_team as u8 });
+            }
             true
         }
         SummonerSpell::Disrupt => {
@@ -251,22 +270,28 @@ pub fn execute_spell(sim: &mut StableSim<'_>, req: &SpellCastRequest, _cfg: &Kin
                     let d2 = dist_sq_pos(cx, cy, tx, ty);
                     if d2 <= 165_000u64 * 165_000u64 {
                         if t.team() != caster_team {
-                            best_enemy_t = Some(tid);
+                            best_enemy_t = Some((tid, tx, ty));
                         } else {
-                            best_ally_t = Some(tid);
+                            best_ally_t = Some((tid, tx, ty));
                         }
                     }
                 }
             }
-            if let Some(et) = best_enemy_t {
+            if let Some((et, tx, ty)) = best_enemy_t {
                 let mut cc = CcV1::default();
                 cc.kind = CcKindV1::BlockAttack.code();
                 cc.tick = 180; // 3s tower silence!
                 sim.apply_cc(et, &cc);
+                if visible {
+                    push_vfx(VfxEvent { kind: VfxKind::Disrupt, x1: cx, y1: cy, x2: tx, y2: ty, team: caster_team as u8 });
+                }
                 return true;
             }
-            if let Some(at) = best_ally_t {
+            if let Some((at, tx, ty)) = best_ally_t {
                 sim.entity_add_shield(at, 1200, 240);
+                if visible {
+                    push_vfx(VfxEvent { kind: VfxKind::Disrupt, x1: cx, y1: cy, x2: tx, y2: ty, team: caster_team as u8 });
+                }
                 return true;
             }
             false
@@ -293,6 +318,9 @@ pub fn execute_spell(sim: &mut StableSim<'_>, req: &SpellCastRequest, _cfg: &Kin
             cc.tick = 45; // 0.75s AoE stun
             for tid in targets {
                 sim.apply_cc(tid, &cc);
+            }
+            if visible {
+                push_vfx(VfxEvent { kind: VfxKind::Stun, x1: cx, y1: cy, x2: cx, y2: cy, team: caster_team as u8 });
             }
             true
         }

@@ -19,8 +19,8 @@ use crate::config::{
 use crate::map_data;
 use crate::map_def::{NEEDS_SDK_EXTRA_CAMPS, NEEDS_SDK_MID_HG};
 use crate::state::{
-    bus, push_banner, push_sfx, BannerEvent, BuffVisual, DragonPhase, PortalVisual, RenderSnapshot,
-    VisionVisual,
+    bus, push_banner, push_sfx, push_vfx, BannerEvent, BuffVisual, DragonPhase, PortalVisual,
+    RenderSnapshot, VfxEvent, VfxKind, VisionVisual,
 };
 use crate::summoner::{dist_sq_pos, execute_spell, make_timed_buff, resolve_lane_spell};
 
@@ -342,7 +342,7 @@ impl StableMatchHook for KingsGorgeMatchHook {
         if tick % 6 == 0 {
             tick_heal_packs(sim, &mut rt, &cfg, tick, visible);
             tick_primal_portal(sim, &mut rt, &cfg, tick, visible);
-            tick_red_buff_burn_and_storm_aura(sim, &mut rt, &cfg, tick, rng_seed);
+            tick_red_buff_burn_and_storm_aura(sim, &mut rt, &cfg, tick, rng_seed, visible);
             tick_mid_hg_towers(sim, &mut rt, tick, visible);
         }
 
@@ -579,6 +579,7 @@ fn tick_red_buff_burn_and_storm_aura(
     cfg: &KingsGorgeConfig,
     tick: usize,
     _rng_seed: u64,
+    visible: bool,
 ) {
     // A. Red Buff slow + true burn proc (every 72 ticks = 1.2s while engaging an enemy in range)
     for s in 0..10 {
@@ -592,12 +593,18 @@ fn tick_red_buff_burn_and_storm_aura(
         let my_team = me.team();
         let lvl = me.level().max(1);
         if let Some(target_id) = find_nearest_enemy_in_range(sim, my_team, (mx, my), 95_000, true) {
+            let tpos = sim.get_entity(target_id).map(|e| e.pos());
             let burn = cfg.tuning.red_burn_dmg as usize + lvl * 7;
             sim.deal_damage_typed(holder.entity_id, target_id, burn, DamageTypeV1::Fixed, AttackTypeV1::Dot);
             let mut slow = make_timed_buff("kg_red_slow", 90);
             slow.move_speed_mult = -(cfg.tuning.red_slow_pct as i32);
             sim.add_buff(target_id, &slow);
             rt.red_buffs[s].last_proc_tick = tick;
+            if visible {
+                if let Some((tx, ty)) = tpos {
+                    push_vfx(VfxEvent { kind: VfxKind::RedBuffBurn, x1: mx, y1: my, x2: tx, y2: ty, team: my_team as u8 });
+                }
+            }
         }
     }
 
@@ -611,14 +618,23 @@ fn tick_red_buff_burn_and_storm_aura(
                 let cid = sim.champion_id_at(i);
                 if let Some(e) = sim.get_entity(cid) {
                     if e.is_alive() && e.team() == team {
-                        if let Some(tid) = find_nearest_enemy_in_range(sim, team, e.pos(), 110_000, true) {
-                            strikes.push((cid, tid));
+                        let epos = e.pos();
+                        if let Some(tid) = find_nearest_enemy_in_range(sim, team, epos, 110_000, true) {
+                            if let Some(te) = sim.get_entity(tid) {
+                                strikes.push((cid, tid, epos, te.pos()));
+                            }
                         }
                     }
                 }
             }
-            for (atk, tgt) in strikes {
+            for (atk, tgt, (ax, ay), (tx, ty)) in strikes {
                 sim.deal_damage_typed(atk, tgt, dmg, DamageTypeV1::Ap, AttackTypeV1::Skill);
+                if visible {
+                    push_vfx(VfxEvent {
+                        kind: if is_shadow { VfxKind::ShadowLightning } else { VfxKind::TyrantLightning },
+                        x1: ax, y1: ay, x2: tx, y2: ty, team: team as u8,
+                    });
+                }
             }
         }
     }
@@ -648,17 +664,21 @@ fn tick_red_buff_burn_and_storm_aura(
                 let cid = sim.champion_id_at(i);
                 if let Some(e) = sim.get_entity(cid) {
                     if e.is_alive() && e.team() == team {
-                        if let Some(tid) = find_nearest_enemy_in_range(sim, team, e.pos(), 120_000, false) {
+                        let epos = e.pos();
+                        if let Some(tid) = find_nearest_enemy_in_range(sim, team, epos, 120_000, false) {
                             if let Some(te) = sim.get_entity(tid) {
                                 let dmg = ((te.hp().1 * 4) / 100).max(90);
-                                bolts.push((cid, tid, dmg));
+                                bolts.push((cid, tid, dmg, epos, te.pos()));
                             }
                         }
                     }
                 }
             }
-            for (atk, tgt, dmg) in bolts {
+            for (atk, tgt, dmg, (ax, ay), (tx, ty)) in bolts {
                 sim.deal_damage_typed(atk, tgt, dmg, DamageTypeV1::Fixed, AttackTypeV1::Skill);
+                if visible {
+                    push_vfx(VfxEvent { kind: VfxKind::StormThunder, x1: ax, y1: ay, x2: tx, y2: ty, team: team as u8 });
+                }
             }
         }
     }
@@ -697,9 +717,15 @@ fn tick_mid_hg_towers(sim: &mut StableSim<'_>, rt: &mut MatchRuntime, tick: usiz
         let pos = if team == 0 { map_data::MID_HG_BLUE } else { map_data::MID_HG_RED };
         if tick.saturating_sub(rt.mid_hg_last_atk[team]) >= 42 {
             if let Some(tgt) = find_nearest_enemy_in_range(sim, team, pos, 78_000, false) {
+                let tpos = sim.get_entity(tgt).map(|e| e.pos());
                 let atk = (640 * rt.cfg.tuning.tower_atk_pct as usize) / 100;
                 sim.deal_damage(eid, tgt, atk, 0, AttackTypeV1::BaseAttack);
                 rt.mid_hg_last_atk[team] = tick;
+                if visible {
+                    if let Some((tx, ty)) = tpos {
+                        push_vfx(VfxEvent { kind: VfxKind::MidTowerShot, x1: pos.0, y1: pos.1, x2: tx, y2: ty, team: team as u8 });
+                    }
+                }
             }
         }
     }
@@ -746,6 +772,7 @@ fn tick_heal_packs(
             rt.heal_respawn[idx] = tick + respawn_cd;
             if visible {
                 push_sfx("kg_heal_pack");
+                push_vfx(VfxEvent { kind: VfxKind::HealPackPickup, x1: pos.0, y1: pos.1, x2: pos.0, y2: pos.1, team: team as u8 });
             }
         }
     }
@@ -1032,6 +1059,7 @@ fn tick_primal_portal(
             rt.portal_cd_until = tick + cfg.sec_to_ticks(90);
             if visible {
                 push_sfx("kg_portal");
+                push_vfx(VfxEvent { kind: VfxKind::PortalTeleport, x1: portal.0, y1: portal.1, x2: dest.0, y2: dest.1, team: team as u8 });
             }
             return;
         }
