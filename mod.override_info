@@ -1,0 +1,318 @@
+{
+  "asset/base/text/strategy": {
+    "remapping": "asset/kings_gorge/text/strategy",
+    "type": "merge"
+  },
+  "asset/base/text/ui": {
+    "remapping": "asset/kings_gorge/text/ui",
+    "type": "merge"
+  },
+  "asset/base/text/object": {
+    "remapping": "asset/kings_gorge/text/object",
+    "type": "merge"
+  },
+  "asset/base/setting/map_setting": {
+    "remapping": "asset/kings_gorge/setting/map_setting",
+    "type": "override"
+  },
+  "asset/base/setting/game_setting": {
+    "remapping": "asset/kings_gorge/setting/game_setting",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/5v5/background_5v5": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/5v5/background_5v5",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/5v5/wall_5v5": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/5v5/wall_5v5",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/5v5/wall_5v5_front": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/5v5/wall_5v5_front",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/5v5/wall_shadow_5v5": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/5v5/wall_shadow_5v5",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/5v5/bush_5v5": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/5v5/bush_5v5",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/5v5/bush_shadow_5v5": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/5v5/bush_shadow_5v5",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/5v5/minimap_5v5_bg": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/5v5/minimap_5v5_bg",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/minimap_icons#sheet": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/minimap_icons#sheet",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/blue_tower#sheet": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/blue_tower#sheet",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/blue_tower#anim": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/blue_tower#anim",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/red_tower#sheet": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/red_tower#sheet",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/red_tower#anim": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/red_tower#anim",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/blue_tower_orb#sheet": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/blue_tower_orb#sheet",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/blue_tower_orb#anim": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/blue_tower_orb#anim",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/red_tower_orb#sheet": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/red_tower_orb#sheet",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/red_tower_orb#anim": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/red_tower_orb#anim",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/blue_nexus#sheet": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/blue_nexus#sheet",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/blue_nexus#anim": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/blue_nexus#anim",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/red_nexus#sheet": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/red_nexus#sheet",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/red_nexus#anim": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/red_nexus#anim",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/blue_nexus_orb#sheet": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/blue_nexus_orb#sheet",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/blue_nexus_orb#anim": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/blue_nexus_orb#anim",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/red_nexus_orb#sheet": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/red_nexus_orb#sheet",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/red_nexus_orb#anim": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/red_nexus_orb#anim",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/blue_nexus_destroy_effect#sheet": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/blue_nexus_destroy_effect#sheet",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/blue_nexus_destroy_effect#anim": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/blue_nexus_destroy_effect#anim",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/red_nexus_destroy_effect#sheet": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/red_nexus_destroy_effect#sheet",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/red_nexus_destroy_effect#anim": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/red_nexus_destroy_effect#anim",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/UI_aseprite/minion#sheet": {
+    "remapping": "asset/kings_gorge/aseprite_resources/UI_aseprite/minion#sheet",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/UI_aseprite/minion#anim": {
+    "remapping": "asset/kings_gorge/aseprite_resources/UI_aseprite/minion#anim",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/rhino#sheet": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/rhino#sheet",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/rhino#anim": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/rhino#anim",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/mushroom#sheet": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/mushroom#sheet",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/mushroom#anim": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/mushroom#anim",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/stump#sheet": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/stump#sheet",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/stump#anim": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/stump#anim",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/bee#sheet": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/bee#sheet",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/bee#anim": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/bee#anim",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/serpen#sheet": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/serpen#sheet",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/serpen#anim": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/serpen#anim",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/epic#sheet": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/epic#sheet",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/ingame/epic#anim": {
+    "remapping": "asset/kings_gorge/aseprite_resources/ingame/epic#anim",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/champions/kg_mid_tower_blue#sheet": {
+    "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_mid_tower_blue#sheet",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/champions/kg_mid_tower_blue#anim": {
+    "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_mid_tower_blue#anim",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/champions/kg_mid_tower_red#sheet": {
+    "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_mid_tower_red#sheet",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/champions/kg_mid_tower_red#anim": {
+    "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_mid_tower_red#anim",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/champions/kg_wolf#sheet": {
+    "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_wolf#sheet",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/champions/kg_wolf#anim": {
+    "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_wolf#anim",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/champions/kg_boar#sheet": {
+    "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_boar#sheet",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/champions/kg_boar#anim": {
+    "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_boar#anim",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/champions/kg_space_spirit#sheet": {
+    "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_space_spirit#sheet",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/champions/kg_space_spirit#anim": {
+    "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_space_spirit#anim",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/champions/kg_red_falcon#sheet": {
+    "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_red_falcon#sheet",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/champions/kg_red_falcon#anim": {
+    "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_red_falcon#anim",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/champions/kg_ballista_blue#sheet": {
+    "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_ballista_blue#sheet",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/champions/kg_ballista_blue#anim": {
+    "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_ballista_blue#anim",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/champions/kg_ballista_red#sheet": {
+    "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_ballista_red#sheet",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/champions/kg_ballista_red#anim": {
+    "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_ballista_red#anim",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/champions/kg_cannon_blue#sheet": {
+    "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_cannon_blue#sheet",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/champions/kg_cannon_blue#anim": {
+    "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_cannon_blue#anim",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/champions/kg_cannon_red#sheet": {
+    "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_cannon_red#sheet",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/champions/kg_cannon_red#anim": {
+    "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_cannon_red#anim",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/champions/kg_super_blue#sheet": {
+    "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_super_blue#sheet",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/champions/kg_super_blue#anim": {
+    "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_super_blue#anim",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/champions/kg_super_red#sheet": {
+    "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_super_red#sheet",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/champions/kg_super_red#anim": {
+    "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_super_red#anim",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/champions/kg_vanguard_blue#sheet": {
+    "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_vanguard_blue#sheet",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/champions/kg_vanguard_blue#anim": {
+    "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_vanguard_blue#anim",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/champions/kg_vanguard_red#sheet": {
+    "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_vanguard_red#sheet",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/champions/kg_vanguard_red#anim": {
+    "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_vanguard_red#anim",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/champions/kg_storm_vanguard_blue#sheet": {
+    "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_storm_vanguard_blue#sheet",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/champions/kg_storm_vanguard_blue#anim": {
+    "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_storm_vanguard_blue#anim",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/champions/kg_storm_vanguard_red#sheet": {
+    "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_storm_vanguard_red#sheet",
+    "type": "override"
+  },
+  "asset/base/aseprite_resources/champions/kg_storm_vanguard_red#anim": {
+    "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_storm_vanguard_red#anim",
+    "type": "override"
+  }
+}

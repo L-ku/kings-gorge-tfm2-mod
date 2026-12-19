@@ -1,0 +1,495 @@
+{
+  "ko": {
+    "rhino": {
+      "name": "진홍 석상 (레드 버프)"
+    },
+    "mushroom": {
+      "name": "푸른 석상 (블루 버프)"
+    },
+    "stump": {
+      "name": "마종 도마뱀"
+    },
+    "bee": {
+      "name": "마종 불새"
+    },
+    "serpen": {
+      "name": "폭군 / 암영 폭군",
+      "buff_desc": "처치 시 팀 전체에 번개 연쇄 버프 부여"
+    },
+    "epic": {
+      "name": "주재자 / 폭풍룡왕",
+      "buff_desc": "처치 시 3라인 선봉대 소환, 20분 후 폭풍룡왕 진화"
+    },
+    "nexus": {
+      "name": "수정 기지"
+    },
+    "section": {
+      "epic_buff": "주재자 선봉대 버프",
+      "serpen_buff": "폭군 버프"
+    }
+  },
+  "en": {
+    "rhino": {
+      "name": "Red Sentinel (Red Buff)"
+    },
+    "mushroom": {
+      "name": "Blue Sentinel (Blue Buff)"
+    },
+    "stump": {
+      "name": "Jungle Lizard"
+    },
+    "bee": {
+      "name": "Crimson Bird"
+    },
+    "serpen": {
+      "name": "Tyrant / Shadow Tyrant",
+      "buff_desc": "Grants team-wide lightning chain aura upon slaying Tyrant"
+    },
+    "epic": {
+      "name": "Overlord / Storm Dragon",
+      "buff_desc": "Summons 3-lane Overlord Vanguards; evolves into Storm Dragon at 20:00"
+    },
+    "nexus": {
+      "name": "Crystal"
+    },
+    "section": {
+      "epic_buff": "Overlord Vanguard Buff",
+      "serpen_buff": "Tyrant Aura Buff"
+    }
+  },
+  "ja": {
+    "rhino": {
+      "name": "Red Sentinel (Red Buff)"
+    },
+    "mushroom": {
+      "name": "Blue Sentinel (Blue Buff)"
+    },
+    "stump": {
+      "name": "Jungle Lizard"
+    },
+    "bee": {
+      "name": "Crimson Bird"
+    },
+    "serpen": {
+      "name": "Tyrant / Shadow Tyrant",
+      "buff_desc": "Grants team-wide lightning chain aura upon slaying Tyrant"
+    },
+    "epic": {
+      "name": "Overlord / Storm Dragon",
+      "buff_desc": "Summons 3-lane Overlord Vanguards; evolves into Storm Dragon at 20:00"
+    },
+    "nexus": {
+      "name": "Crystal"
+    },
+    "section": {
+      "epic_buff": "Overlord Vanguard Buff",
+      "serpen_buff": "Tyrant Aura Buff"
+    }
+  },
+  "de": {
+    "rhino": {
+      "name": "Red Sentinel (Red Buff)"
+    },
+    "mushroom": {
+      "name": "Blue Sentinel (Blue Buff)"
+    },
+    "stump": {
+      "name": "Jungle Lizard"
+    },
+    "bee": {
+      "name": "Crimson Bird"
+    },
+    "serpen": {
+      "name": "Tyrant / Shadow Tyrant",
+      "buff_desc": "Grants team-wide lightning chain aura upon slaying Tyrant"
+    },
+    "epic": {
+      "name": "Overlord / Storm Dragon",
+      "buff_desc": "Summons 3-lane Overlord Vanguards; evolves into Storm Dragon at 20:00"
+    },
+    "nexus": {
+      "name": "Crystal"
+    },
+    "section": {
+      "epic_buff": "Overlord Vanguard Buff",
+      "serpen_buff": "Tyrant Aura Buff"
+    }
+  },
+  "vi": {
+    "rhino": {
+      "name": "Red Sentinel (Red Buff)"
+    },
+    "mushroom": {
+      "name": "Blue Sentinel (Blue Buff)"
+    },
+    "stump": {
+      "name": "Jungle Lizard"
+    },
+    "bee": {
+      "name": "Crimson Bird"
+    },
+    "serpen": {
+      "name": "Tyrant / Shadow Tyrant",
+      "buff_desc": "Grants team-wide lightning chain aura upon slaying Tyrant"
+    },
+    "epic": {
+      "name": "Overlord / Storm Dragon",
+      "buff_desc": "Summons 3-lane Overlord Vanguards; evolves into Storm Dragon at 20:00"
+    },
+    "nexus": {
+      "name": "Crystal"
+    },
+    "section": {
+      "epic_buff": "Overlord Vanguard Buff",
+      "serpen_buff": "Tyrant Aura Buff"
+    }
+  },
+  "pt-BR": {
+    "rhino": {
+      "name": "Red Sentinel (Red Buff)"
+    },
+    "mushroom": {
+      "name": "Blue Sentinel (Blue Buff)"
+    },
+    "stump": {
+      "name": "Jungle Lizard"
+    },
+    "bee": {
+      "name": "Crimson Bird"
+    },
+    "serpen": {
+      "name": "Tyrant / Shadow Tyrant",
+      "buff_desc": "Grants team-wide lightning chain aura upon slaying Tyrant"
+    },
+    "epic": {
+      "name": "Overlord / Storm Dragon",
+      "buff_desc": "Summons 3-lane Overlord Vanguards; evolves into Storm Dragon at 20:00"
+    },
+    "nexus": {
+      "name": "Crystal"
+    },
+    "section": {
+      "epic_buff": "Overlord Vanguard Buff",
+      "serpen_buff": "Tyrant Aura Buff"
+    }
+  },
+  "tr": {
+    "rhino": {
+      "name": "Red Sentinel (Red Buff)"
+    },
+    "mushroom": {
+      "name": "Blue Sentinel (Blue Buff)"
+    },
+    "stump": {
+      "name": "Jungle Lizard"
+    },
+    "bee": {
+      "name": "Crimson Bird"
+    },
+    "serpen": {
+      "name": "Tyrant / Shadow Tyrant",
+      "buff_desc": "Grants team-wide lightning chain aura upon slaying Tyrant"
+    },
+    "epic": {
+      "name": "Overlord / Storm Dragon",
+      "buff_desc": "Summons 3-lane Overlord Vanguards; evolves into Storm Dragon at 20:00"
+    },
+    "nexus": {
+      "name": "Crystal"
+    },
+    "section": {
+      "epic_buff": "Overlord Vanguard Buff",
+      "serpen_buff": "Tyrant Aura Buff"
+    }
+  },
+  "nl": {
+    "rhino": {
+      "name": "Red Sentinel (Red Buff)"
+    },
+    "mushroom": {
+      "name": "Blue Sentinel (Blue Buff)"
+    },
+    "stump": {
+      "name": "Jungle Lizard"
+    },
+    "bee": {
+      "name": "Crimson Bird"
+    },
+    "serpen": {
+      "name": "Tyrant / Shadow Tyrant",
+      "buff_desc": "Grants team-wide lightning chain aura upon slaying Tyrant"
+    },
+    "epic": {
+      "name": "Overlord / Storm Dragon",
+      "buff_desc": "Summons 3-lane Overlord Vanguards; evolves into Storm Dragon at 20:00"
+    },
+    "nexus": {
+      "name": "Crystal"
+    },
+    "section": {
+      "epic_buff": "Overlord Vanguard Buff",
+      "serpen_buff": "Tyrant Aura Buff"
+    }
+  },
+  "ru": {
+    "rhino": {
+      "name": "Red Sentinel (Red Buff)"
+    },
+    "mushroom": {
+      "name": "Blue Sentinel (Blue Buff)"
+    },
+    "stump": {
+      "name": "Jungle Lizard"
+    },
+    "bee": {
+      "name": "Crimson Bird"
+    },
+    "serpen": {
+      "name": "Tyrant / Shadow Tyrant",
+      "buff_desc": "Grants team-wide lightning chain aura upon slaying Tyrant"
+    },
+    "epic": {
+      "name": "Overlord / Storm Dragon",
+      "buff_desc": "Summons 3-lane Overlord Vanguards; evolves into Storm Dragon at 20:00"
+    },
+    "nexus": {
+      "name": "Crystal"
+    },
+    "section": {
+      "epic_buff": "Overlord Vanguard Buff",
+      "serpen_buff": "Tyrant Aura Buff"
+    }
+  },
+  "es-ES": {
+    "rhino": {
+      "name": "Red Sentinel (Red Buff)"
+    },
+    "mushroom": {
+      "name": "Blue Sentinel (Blue Buff)"
+    },
+    "stump": {
+      "name": "Jungle Lizard"
+    },
+    "bee": {
+      "name": "Crimson Bird"
+    },
+    "serpen": {
+      "name": "Tyrant / Shadow Tyrant",
+      "buff_desc": "Grants team-wide lightning chain aura upon slaying Tyrant"
+    },
+    "epic": {
+      "name": "Overlord / Storm Dragon",
+      "buff_desc": "Summons 3-lane Overlord Vanguards; evolves into Storm Dragon at 20:00"
+    },
+    "nexus": {
+      "name": "Crystal"
+    },
+    "section": {
+      "epic_buff": "Overlord Vanguard Buff",
+      "serpen_buff": "Tyrant Aura Buff"
+    }
+  },
+  "fr": {
+    "rhino": {
+      "name": "Red Sentinel (Red Buff)"
+    },
+    "mushroom": {
+      "name": "Blue Sentinel (Blue Buff)"
+    },
+    "stump": {
+      "name": "Jungle Lizard"
+    },
+    "bee": {
+      "name": "Crimson Bird"
+    },
+    "serpen": {
+      "name": "Tyrant / Shadow Tyrant",
+      "buff_desc": "Grants team-wide lightning chain aura upon slaying Tyrant"
+    },
+    "epic": {
+      "name": "Overlord / Storm Dragon",
+      "buff_desc": "Summons 3-lane Overlord Vanguards; evolves into Storm Dragon at 20:00"
+    },
+    "nexus": {
+      "name": "Crystal"
+    },
+    "section": {
+      "epic_buff": "Overlord Vanguard Buff",
+      "serpen_buff": "Tyrant Aura Buff"
+    }
+  },
+  "it": {
+    "rhino": {
+      "name": "Red Sentinel (Red Buff)"
+    },
+    "mushroom": {
+      "name": "Blue Sentinel (Blue Buff)"
+    },
+    "stump": {
+      "name": "Jungle Lizard"
+    },
+    "bee": {
+      "name": "Crimson Bird"
+    },
+    "serpen": {
+      "name": "Tyrant / Shadow Tyrant",
+      "buff_desc": "Grants team-wide lightning chain aura upon slaying Tyrant"
+    },
+    "epic": {
+      "name": "Overlord / Storm Dragon",
+      "buff_desc": "Summons 3-lane Overlord Vanguards; evolves into Storm Dragon at 20:00"
+    },
+    "nexus": {
+      "name": "Crystal"
+    },
+    "section": {
+      "epic_buff": "Overlord Vanguard Buff",
+      "serpen_buff": "Tyrant Aura Buff"
+    }
+  },
+  "zh-hans": {
+    "rhino": {
+      "name": "猩红石像 (红Buff)"
+    },
+    "mushroom": {
+      "name": "蔚蓝石像 (蓝Buff)"
+    },
+    "stump": {
+      "name": "魔种蜥蜴"
+    },
+    "bee": {
+      "name": "魔种烈雉"
+    },
+    "serpen": {
+      "name": "暴君 / 暗影暴君",
+      "buff_desc": "击杀暴君后全队获得君临闪电链增益"
+    },
+    "epic": {
+      "name": "主宰 / 风暴龙王",
+      "buff_desc": "击杀主宰召唤三路主宰先锋；20分钟进化为风暴龙王"
+    },
+    "nexus": {
+      "name": "水晶基地"
+    },
+    "section": {
+      "epic_buff": "主宰先锋增益",
+      "serpen_buff": "暴君君临增益"
+    }
+  },
+  "zh-hant": {
+    "rhino": {
+      "name": "猩紅石像 (紅Buff)"
+    },
+    "mushroom": {
+      "name": "蔚藍石像 (藍Buff)"
+    },
+    "stump": {
+      "name": "魔種蜥蜴"
+    },
+    "bee": {
+      "name": "魔種烈雉"
+    },
+    "serpen": {
+      "name": "暴君 / 暗影暴君",
+      "buff_desc": "擊殺暴君後全隊獲得君臨閃電鏈增益"
+    },
+    "epic": {
+      "name": "主宰 / 風暴龍王",
+      "buff_desc": "擊殺主宰召喚三路主宰先鋒；20分鐘進化為風暴龍王"
+    },
+    "nexus": {
+      "name": "水晶基地"
+    },
+    "section": {
+      "epic_buff": "主宰先鋒增益",
+      "serpen_buff": "暴君君臨增益"
+    }
+  },
+  "pl": {
+    "rhino": {
+      "name": "Red Sentinel (Red Buff)"
+    },
+    "mushroom": {
+      "name": "Blue Sentinel (Blue Buff)"
+    },
+    "stump": {
+      "name": "Jungle Lizard"
+    },
+    "bee": {
+      "name": "Crimson Bird"
+    },
+    "serpen": {
+      "name": "Tyrant / Shadow Tyrant",
+      "buff_desc": "Grants team-wide lightning chain aura upon slaying Tyrant"
+    },
+    "epic": {
+      "name": "Overlord / Storm Dragon",
+      "buff_desc": "Summons 3-lane Overlord Vanguards; evolves into Storm Dragon at 20:00"
+    },
+    "nexus": {
+      "name": "Crystal"
+    },
+    "section": {
+      "epic_buff": "Overlord Vanguard Buff",
+      "serpen_buff": "Tyrant Aura Buff"
+    }
+  },
+  "th": {
+    "rhino": {
+      "name": "Red Sentinel (Red Buff)"
+    },
+    "mushroom": {
+      "name": "Blue Sentinel (Blue Buff)"
+    },
+    "stump": {
+      "name": "Jungle Lizard"
+    },
+    "bee": {
+      "name": "Crimson Bird"
+    },
+    "serpen": {
+      "name": "Tyrant / Shadow Tyrant",
+      "buff_desc": "Grants team-wide lightning chain aura upon slaying Tyrant"
+    },
+    "epic": {
+      "name": "Overlord / Storm Dragon",
+      "buff_desc": "Summons 3-lane Overlord Vanguards; evolves into Storm Dragon at 20:00"
+    },
+    "nexus": {
+      "name": "Crystal"
+    },
+    "section": {
+      "epic_buff": "Overlord Vanguard Buff",
+      "serpen_buff": "Tyrant Aura Buff"
+    }
+  },
+  "haw": {
+    "rhino": {
+      "name": "Red Sentinel (Red Buff)"
+    },
+    "mushroom": {
+      "name": "Blue Sentinel (Blue Buff)"
+    },
+    "stump": {
+      "name": "Jungle Lizard"
+    },
+    "bee": {
+      "name": "Crimson Bird"
+    },
+    "serpen": {
+      "name": "Tyrant / Shadow Tyrant",
+      "buff_desc": "Grants team-wide lightning chain aura upon slaying Tyrant"
+    },
+    "epic": {
+      "name": "Overlord / Storm Dragon",
+      "buff_desc": "Summons 3-lane Overlord Vanguards; evolves into Storm Dragon at 20:00"
+    },
+    "nexus": {
+      "name": "Crystal"
+    },
+    "section": {
+      "epic_buff": "Overlord Vanguard Buff",
+      "serpen_buff": "Tyrant Aura Buff"
+    }
+  }
+}

@@ -1,0 +1,12 @@
+/target/
+*.dll
+*.so
+*.dylib
+*.pdb
+*.lib
+mod.workshop_id
+__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db
+assets/map_preview.png

@@ -1,0 +1,1578 @@
+//! Core King's Gorge `StableMatchHook`: fixed-cadence zero-lag simulation of every Honor of Kings
+//! 5v5 system — Red & Blue Buffs (with kill transfer), 9 Towers (incl. Mid Highground & 4m shield /
+//! backdoor guard / T1 Heal Packs / Crystal regen), 6 Jungle Camps (incl. Wolf & Boar), Space Spirit
+//! & Primal Portal, Farm Lane Red Falcon, T2 Vision Spirits, Ballista/Cannon/Super Minions,
+//! Tyrant/Overlord -> 10m Shadow Evolution -> 20m Storm Dragon + Primal Bond, and Summoner Spells.
+
+use std::sync::atomic::Ordering;
+use std::sync::Mutex;
+
+use mod_api_stable::{
+    AttackTypeV1, DamageTypeV1, EntityKindV1, LaneV1, SimOriginKindV1, StableMatchHook, StableSim,
+    StatV1, UnitAttackV1,
+};
+
+use crate::config::{load_global_config, BuffHandoff, DragonFocus, KingsGorgeConfig, SummonerSpell};
+use crate::map_data;
+use crate::map_def::{NEEDS_SDK_EXTRA_CAMPS, NEEDS_SDK_MID_HG};
+use crate::state::{
+    bus, push_banner, push_sfx, BannerEvent, BuffVisual, DragonPhase, PortalVisual, RenderSnapshot,
+    VisionVisual,
+};
+use crate::summoner::{dist_sq_pos, execute_spell, make_timed_buff, resolve_lane_spell};
+
+#[derive(Clone, Copy, Default)]
+struct BuffTimer {
+    entity_id: usize,
+    until_tick: usize,
+    last_proc_tick: usize,
+}
+
+#[derive(Clone, Copy, Default)]
+struct VisionSpirit {
+    active: bool,
+    team: usize,
+    pos: (u64, u64),
+    wp_idx: usize,
+}
+
+struct MatchRuntime {
+    match_active: bool,
+    cfg: KingsGorgeConfig,
+    /// Native buff camp tracking: [blue_side_red, red_side_red], [blue_side_blue, red_side_blue]
+    red_camp_alive: [bool; 2],
+    blue_camp_alive: [bool; 2],
+    red_camp_respawn: [usize; 2],
+    blue_camp_respawn: [usize; 2],
+    /// Active Red & Blue Buff holders (up to 10 champions)
+    red_buffs: [BuffTimer; 10],
+    blue_buffs: [BuffTimer; 10],
+    /// Track processed kill logs incrementally (O(new kills), never re-scans!)
+    last_kill_log_idx: usize,
+
+    /// Mid Highground 9th Towers
+    mid_hg_id: [usize; 2],
+    mid_hg_alive: [bool; 2],
+    mid_hg_last_atk: [usize; 2],
+
+    /// Extra Jungle Camps (Wolf & Boar)
+    wolf_id: [usize; 2],
+    wolf_respawn: [usize; 2],
+    boar_id: [usize; 2],
+    boar_respawn: [usize; 2],
+
+    /// 6 T1 Heal Packs (0..3 Blue, 3..6 Red)
+    heal_ready: [bool; 6],
+    heal_respawn: [usize; 6],
+
+    /// Space Spirit & Primal Portal
+    space_spirit_id: usize,
+    space_spirit_respawn: usize,
+    portal_unlocked: bool,
+    portal_closed: bool,
+    portal_cd_until: usize,
+    portal_channeler: usize,
+    portal_channel_start: usize,
+
+    /// Farm Lane Red Falcon
+    red_falcon_id: usize,
+    red_falcon_spawned: bool,
+    red_falcon_last_kb: usize,
+
+    /// 4 Vision Spirits (Blue Top, Blue Bot, Red Top, Red Bot)
+    vision: [VisionSpirit; 4],
+
+    /// Crystal out-of-combat regen tracking
+    nexus_last_hp: [usize; 2],
+    nexus_last_dmg_tick: [usize; 2],
+
+    /// Epic Dragons (Tyrant = Serpen, Overlord / Storm = Morgard)
+    tyrant_alive: bool,
+    tyrant_respawn: usize,
+    overlord_alive: bool,
+    overlord_respawn: usize,
+    announced_shadow: bool,
+    announced_storm: bool,
+    tyrant_buff_until: [usize; 2],
+    tyrant_buff_shadow: [bool; 2],
+    storm_buff_until: [usize; 2],
+    storm_last_strike: [usize; 2],
+    storm_last_shield: [usize; 2],
+    primal_bond_until: [usize; 2], // team has -60% damage vs second dragon
+    overlord_pending_waves: [u8; 2],
+    overlord_next_wave_tick: [usize; 2],
+    overlord_is_storm_vg: [bool; 2],
+
+    /// Siege & Super Minion wave timers
+    last_siege_tick: usize,
+
+    /// Summoner Spell state (10 players)
+    player_spells: [SummonerSpell; 10],
+    player_spell_ready: [usize; 10],
+
+    /// Highground tower alive bitmask per team (bit0=Top, bit1=Mid, bit2=Bot)
+    hg_alive_mask: [u8; 2],
+    /// Announcement cooldowns for tower/crystal under attack
+    last_turret_warn: usize,
+    last_crystal_warn: usize,
+}
+
+impl Default for MatchRuntime {
+    fn default() -> Self {
+        Self {
+            match_active: false,
+            cfg: KingsGorgeConfig::default(),
+            red_camp_alive: [false; 2],
+            blue_camp_alive: [false; 2],
+            red_camp_respawn: [1800; 2],
+            blue_camp_respawn: [1800; 2],
+            red_buffs: [BuffTimer::default(); 10],
+            blue_buffs: [BuffTimer::default(); 10],
+            last_kill_log_idx: 0,
+            mid_hg_id: [usize::MAX; 2],
+            mid_hg_alive: [false; 2],
+            mid_hg_last_atk: [0; 2],
+            wolf_id: [usize::MAX; 2],
+            wolf_respawn: [1800; 2],
+            boar_id: [usize::MAX; 2],
+            boar_respawn: [1800; 2],
+            heal_ready: [false; 6],
+            heal_respawn: [3600; 6],
+            space_spirit_id: usize::MAX,
+            space_spirit_respawn: 3600,
+            portal_unlocked: false,
+            portal_closed: false,
+            portal_cd_until: 0,
+            portal_channeler: usize::MAX,
+            portal_channel_start: 0,
+            red_falcon_id: usize::MAX,
+            red_falcon_spawned: false,
+            red_falcon_last_kb: 0,
+            vision: [VisionSpirit::default(); 4],
+            nexus_last_hp: [0; 2],
+            nexus_last_dmg_tick: [0; 2],
+            tyrant_alive: false,
+            tyrant_respawn: 14_400,
+            overlord_alive: false,
+            overlord_respawn: 14_400,
+            announced_shadow: false,
+            announced_storm: false,
+            tyrant_buff_until: [0; 2],
+            tyrant_buff_shadow: [false; 2],
+            storm_buff_until: [0; 2],
+            storm_last_strike: [0; 2],
+            storm_last_shield: [0; 2],
+            primal_bond_until: [0; 2],
+            overlord_pending_waves: [0; 2],
+            overlord_next_wave_tick: [0; 2],
+            overlord_is_storm_vg: [false; 2],
+            last_siege_tick: 0,
+            player_spells: [SummonerSpell::Flash; 10],
+            player_spell_ready: [0; 10],
+            hg_alive_mask: [0b111, 0b111],
+            last_turret_warn: 0,
+            last_crystal_warn: 0,
+        }
+    }
+}
+
+pub struct KingsGorgeMatchHook {
+    rt: Mutex<MatchRuntime>,
+}
+
+impl Default for KingsGorgeMatchHook {
+    fn default() -> Self {
+        Self { rt: Mutex::new(MatchRuntime::default()) }
+    }
+}
+
+fn is_visible_sim(sim: &StableSim<'_>) -> bool {
+    match sim.sim_origin().and_then(|o| SimOriginKindV1::from_code(o.kind)) {
+        Some(SimOriginKindV1::ClientMatchView)
+        | Some(SimOriginKindV1::ClientSpectate)
+        | Some(SimOriginKindV1::ClientReplay) => true,
+        Some(SimOriginKindV1::ServerPresim) | Some(SimOriginKindV1::Tool) => false,
+        _ => true,
+    }
+}
+
+impl StableMatchHook for KingsGorgeMatchHook {
+    fn on_match_start(&self, sim: &mut StableSim<'_>) {
+        // Strictly 5v5 only!
+        if sim.player_count() != 10 {
+            if let Ok(mut rt) = self.rt.lock() {
+                rt.match_active = false;
+            }
+            return;
+        }
+
+        let cfg = load_global_config();
+        let mut rt = MatchRuntime::default();
+        rt.match_active = true;
+        rt.cfg = cfg.clone();
+
+        // Scale initial spawn clocks cleanly by Standard vs 0.5x FastHalf preset
+        let buff_first = cfg.sec_to_ticks(30);
+        rt.red_camp_respawn = [buff_first; 2];
+        rt.blue_camp_respawn = [buff_first; 2];
+        rt.wolf_respawn = [buff_first; 2];
+        rt.boar_respawn = [buff_first; 2];
+        rt.heal_respawn = [cfg.sec_to_ticks(60); 6];
+        rt.space_spirit_respawn = cfg.sec_to_ticks(60);
+        rt.tyrant_respawn = cfg.sec_to_ticks(240);
+        rt.overlord_respawn = cfg.sec_to_ticks(240);
+
+        // Configure Vision Spirit patrol definitions
+        for i in 0..4 {
+            rt.vision[i] = VisionSpirit {
+                active: false,
+                team: i / 2,
+                pos: match i {
+                    0 => map_data::VISION_PATH_BLUE_TOP[0],
+                    1 => map_data::VISION_PATH_BLUE_BOT[0],
+                    2 => map_data::VISION_PATH_RED_TOP[0],
+                    _ => map_data::VISION_PATH_RED_BOT[0],
+                },
+                wp_idx: 0,
+            };
+        }
+
+        // Apply Stat Tuning multipliers to native towers & nexus once at match start
+        apply_initial_structure_tuning(sim, &cfg, &mut rt);
+
+        // Apply Strategy Panel Macro Tactics onto Team 0's live macro weights
+        apply_macro_tactics(sim, &cfg);
+
+        // Assign Summoner Spells to all 10 players
+        for i in 0..10 {
+            if let Some(pl) = sim.player_at(i) {
+                let lane = pl.lane();
+                let stat = pl.champion().map(|c| c.stat()).unwrap_or_default();
+                let sp = resolve_lane_spell(&cfg, lane, &stat, i);
+                rt.player_spells[i] = sp;
+                rt.player_spell_ready[i] = 0;
+            }
+        }
+
+        // Spawn 9th Tower (Mid Highground Tower) on both sides via native-1x SDK `spawn_unit`
+        if NEEDS_SDK_MID_HG.load(Ordering::Relaxed) {
+            for team in 0..2 {
+                let pos = if team == 0 { map_data::MID_HG_BLUE } else { map_data::MID_HG_RED };
+                let name = if team == 0 { "kg_mid_tower_blue" } else { "kg_mid_tower_red" };
+                let hp = (4400 * cfg.tuning.tower_hp_pct as usize) / 100;
+                let atk = (640 * cfg.tuning.tower_atk_pct as usize) / 100;
+                let stat = StatV1 {
+                    attack: atk,
+                    magic_power: 0,
+                    hp,
+                    defence: 95,
+                    magic_resistance: 85,
+                    move_speed: 0,
+                    hp_regen: 0,
+                    stack: 0,
+                    crit_chance: 0,
+                };
+                let attack = UnitAttackV1 {
+                    attack_ratio: 100,
+                    attack: 0,
+                    range: 75_000,
+                    cooltime: 40,
+                    duration: 24,
+                    start_timing: 14,
+                    cancelable: false,
+                    attack_type: AttackTypeV1::BaseAttack.code(),
+                };
+                if let Some(eid) = sim.spawn_unit(name, 0, team, pos.0, pos.1, 60 * 60 * 60, &stat, &attack) {
+                    rt.mid_hg_id[team] = eid;
+                    rt.mid_hg_alive[team] = true;
+                }
+            }
+        }
+
+        let visible = is_visible_sim(sim);
+        if visible {
+            sync_bus_state(sim, &rt, 0, true);
+            if cfg.rules.banners {
+                push_banner(BannerEvent {
+                    title: "欢迎来到王者峡谷".to_string(),
+                    subtitle: "敌军还有 5 秒到达战场，请做好准备！".to_string(),
+                    accent_rgba: 0xD8B868FF,
+                    sfx_key: "kg_game_start",
+                    voice_key: "game_start",
+                });
+            }
+        }
+
+        if let Ok(mut guard) = self.rt.lock() {
+            *guard = rt;
+        }
+    }
+
+    fn on_match_tick(&self, sim: &mut StableSim<'_>, rng_seed: u64) {
+        let Ok(mut rt) = self.rt.lock() else { return };
+        if !rt.match_active || sim.player_count() != 10 {
+            return;
+        }
+        let tick = sim.tick();
+        let cfg = rt.cfg.clone();
+        let visible = is_visible_sim(sim);
+
+        // 1. Execute any queued Summoner Spell casts IMMEDIATELY (every tick, O(pending <= 10))
+        let pending = if let Ok(mut b) = bus().lock() {
+            std::mem::take(&mut b.pending_spells)
+        } else {
+            Vec::new()
+        };
+        for req in pending {
+            if req.player_id < 10 && tick >= rt.player_spell_ready[req.player_id] {
+                if execute_spell(sim, &req, &cfg, visible) {
+                    let cd_ticks = cfg.sec_to_ticks(req.spell.cooldown_sec());
+                    rt.player_spell_ready[req.player_id] = tick + cd_ticks;
+                }
+            }
+        }
+
+        // 2. Fast-cadence tick (every 6 ticks = 10 Hz): Portal channel, Heal Pack pickup, Red Buff burn proc, Mid HG tower combat
+        if tick % 6 == 0 {
+            tick_heal_packs(sim, &mut rt, &cfg, tick, visible);
+            tick_primal_portal(sim, &mut rt, &cfg, tick, visible);
+            tick_red_buff_burn_and_storm_aura(sim, &mut rt, &cfg, tick, rng_seed);
+            tick_mid_hg_towers(sim, &mut rt, tick, visible);
+        }
+
+        // 3. Medium-cadence tick (every 15 ticks = 4 Hz): Buff camp detection, Kill-log transfer, Extra Camps, Space Spirit, Red Falcon, Vision Spirits
+        if tick % 15 == 0 {
+            if cfg.rules.red_blue_buff {
+                tick_red_blue_buffs(sim, &mut rt, &cfg, tick, visible);
+            }
+            if NEEDS_SDK_EXTRA_CAMPS.load(Ordering::Relaxed) {
+                tick_extra_jungle_camps(sim, &mut rt, &cfg, tick);
+            }
+            if cfg.rules.portal_and_spirit {
+                tick_space_spirit(sim, &mut rt, &cfg, tick, visible);
+            }
+            if cfg.rules.red_falcon {
+                tick_red_falcon(sim, &mut rt, &cfg, tick);
+            }
+            if cfg.rules.vision_spirit {
+                tick_vision_spirits(sim, &mut rt, tick);
+            }
+        }
+
+        // 4. Macro-cadence tick (every 30 ticks = 2 Hz): Tower shields, Backdoor guard, Crystal regen, Dragons/Storm Dragon, Siege/Super waves
+        if tick % 30 == 0 {
+            if cfg.rules.tower_rules_and_heal {
+                tick_tower_protection_and_crystal(sim, &mut rt, &cfg, tick, visible);
+            }
+            if cfg.rules.epic_dragons {
+                tick_epic_dragons(sim, &mut rt, &cfg, tick, visible);
+            }
+            if cfg.rules.siege_and_super {
+                tick_siege_and_super_waves(sim, &mut rt, &cfg, tick);
+            }
+            // Publish compact AI objective & Client Render snapshots at 2–10 Hz
+            sync_bus_state(sim, &rt, tick, visible);
+        } else if visible && tick % 6 == 0 {
+            // Smooth 10 Hz visual update for foot-rings, portal pulse, and vision spirits
+            sync_bus_state(sim, &rt, tick, true);
+        }
+    }
+}
+
+fn apply_initial_structure_tuning(sim: &mut StableSim<'_>, cfg: &KingsGorgeConfig, rt: &mut MatchRuntime) {
+    let e_cnt = sim.entity_count();
+    let mut edits = Vec::new();
+    for i in 0..e_cnt {
+        if let Some(e) = sim.entity_at(i) {
+            match e.kind() {
+                Some(EntityKindV1::Tower) => {
+                    let mut st = e.stat();
+                    st.hp = (st.hp * cfg.tuning.tower_hp_pct as usize) / 100;
+                    st.attack = (st.attack * cfg.tuning.tower_atk_pct as usize) / 100;
+                    edits.push((e.id(), st, false, e.team()));
+                }
+                Some(EntityKindV1::Nexus) => {
+                    let mut st = e.stat();
+                    st.hp = (st.hp * cfg.tuning.crystal_hp_pct as usize) / 100;
+                    edits.push((e.id(), st, true, e.team()));
+                }
+                _ => {}
+            }
+        }
+    }
+    for (eid, st, is_nexus, team) in edits {
+        sim.entity_set_base_stat(eid, &st);
+        sim.entity_set_hp(eid, st.hp);
+        if is_nexus && team < 2 {
+            rt.nexus_last_hp[team] = st.hp;
+        }
+    }
+}
+
+fn apply_macro_tactics(sim: &mut StableSim<'_>, cfg: &KingsGorgeConfig) {
+    // Map Strategy panel King's Gorge macro choices gently onto Team 0's live macro document
+    match cfg.tactics.dragon_focus {
+        DragonFocus::TyrantFirst => {
+            let _ = sim.strategy_set_json(0, "early_serpen", "true");
+        }
+        DragonFocus::OverlordFirst => {
+            let _ = sim.strategy_set_json(0, "early_serpen_top", "true");
+        }
+        DragonFocus::Balanced => {}
+    }
+    let _ = (cfg.tactics.early_jungle, cfg.tactics.storm_dragon_style);
+}
+
+// ==================== 1. RED & BLUE BUFF SYSTEM (猩红石像 & 蔚蓝石像) ====================
+
+fn tick_red_blue_buffs(
+    sim: &mut StableSim<'_>,
+    rt: &mut MatchRuntime,
+    cfg: &KingsGorgeConfig,
+    tick: usize,
+    visible: bool,
+) {
+    let r2 = 65_000u64 * 65_000u64;
+    let red_spots = [map_data::RED_BUFF_BLUE, map_data::RED_BUFF_RED];
+    let blue_spots = [map_data::BLUE_BUFF_BLUE, map_data::BLUE_BUFF_RED];
+
+    let mut red_now = [false; 2];
+    let mut blue_now = [false; 2];
+
+    let e_cnt = sim.entity_count();
+    for i in 0..e_cnt {
+        if let Some(e) = sim.entity_at(i) {
+            if !e.is_alive() || e.kind() != Some(EntityKindV1::Jungle) {
+                continue;
+            }
+            let (ex, ey) = e.pos();
+            for side in 0..2 {
+                if dist_sq_pos(ex, ey, red_spots[side].0, red_spots[side].1) <= r2 {
+                    red_now[side] = true;
+                } else if dist_sq_pos(ex, ey, blue_spots[side].0, blue_spots[side].1) <= r2 {
+                    blue_now[side] = true;
+                }
+            }
+        }
+    }
+
+    let dur_ticks = cfg.sec_to_ticks(cfg.tuning.buff_duration_sec as usize);
+    let resp_ticks = cfg.sec_to_ticks(cfg.tuning.buff_respawn_sec as usize);
+
+    // Detect Red Buff camp kill (alive -> dead transition)
+    for side in 0..2 {
+        if rt.red_camp_alive[side] && !red_now[side] {
+            rt.red_camp_respawn[side] = tick + resp_ticks;
+            if let Some((slot, champ_id)) = find_nearest_alive_champion(sim, red_spots[side], 175_000) {
+                grant_red_buff(sim, rt, cfg, slot, champ_id, tick, dur_ticks, visible);
+            }
+        }
+        rt.red_camp_alive[side] = red_now[side];
+
+        if rt.blue_camp_alive[side] && !blue_now[side] {
+            rt.blue_camp_respawn[side] = tick + resp_ticks;
+            if let Some((slot, champ_id)) = find_nearest_alive_champion(sim, blue_spots[side], 175_000) {
+                grant_blue_buff(sim, rt, cfg, slot, champ_id, tick, dur_ticks, visible);
+            }
+        }
+        rt.blue_camp_alive[side] = blue_now[side];
+    }
+
+    // Kill-transfer via incremental kill_log scan!
+    let k_cnt = sim.kill_log_count();
+    while rt.last_kill_log_idx < k_cnt {
+        if let Some(kl) = sim.kill_log_at(rt.last_kill_log_idx) {
+            let k_team = kl.killer_team;
+            let v_team = 1usize.saturating_sub(k_team);
+            if let (Some(k_lane), Some(v_lane)) = (LaneV1::from_code(kl.killer_position), LaneV1::from_code(kl.killed_position)) {
+                if let (Some((k_slot, k_eid)), Some((v_slot, v_eid))) = (
+                    find_player_slot_by_team_lane(sim, k_team, k_lane),
+                    find_player_slot_by_team_lane(sim, v_team, v_lane),
+                ) {
+                    let _ = v_slot;
+                    for s in 0..10 {
+                        if rt.red_buffs[s].entity_id == v_eid && rt.red_buffs[s].until_tick > tick {
+                            rt.red_buffs[s].until_tick = 0;
+                            grant_red_buff(sim, rt, cfg, k_slot, k_eid, tick, dur_ticks, visible);
+                        }
+                        if rt.blue_buffs[s].entity_id == v_eid && rt.blue_buffs[s].until_tick > tick {
+                            rt.blue_buffs[s].until_tick = 0;
+                            grant_blue_buff(sim, rt, cfg, k_slot, k_eid, tick, dur_ticks, visible);
+                        }
+                    }
+                }
+            }
+        }
+        rt.last_kill_log_idx += 1;
+    }
+}
+
+fn grant_blue_buff(
+    sim: &mut StableSim<'_>,
+    rt: &mut MatchRuntime,
+    cfg: &KingsGorgeConfig,
+    slot: usize,
+    champ_id: usize,
+    tick: usize,
+    dur_ticks: usize,
+    visible: bool,
+) {
+    if slot >= 10 { return; }
+    rt.blue_buffs[slot] = BuffTimer { entity_id: champ_id, until_tick: tick + dur_ticks, last_proc_tick: tick };
+    sim.entity_remove_buff(champ_id, "kg_blue_buff");
+    let mut b = make_timed_buff("kg_blue_buff", dur_ticks);
+    b.skill_cooldown_mult = -(cfg.tuning.blue_cdr_pct as i32); // Cooldown reduction!
+    b.ult_cooldown_mult = -(cfg.tuning.blue_cdr_pct as i32 / 2);
+    b.magic_power_mult = 10;
+    b.attack_mult = 5;
+    b.hp_regen = 12; // Sustain equivalent for TFM2's mana-less champions
+    sim.add_buff(champ_id, &b);
+    if visible {
+        push_sfx("kg_buff_get");
+    }
+}
+
+fn grant_red_buff(
+    sim: &mut StableSim<'_>,
+    rt: &mut MatchRuntime,
+    _cfg: &KingsGorgeConfig,
+    slot: usize,
+    champ_id: usize,
+    tick: usize,
+    dur_ticks: usize,
+    visible: bool,
+) {
+    if slot >= 10 { return; }
+    rt.red_buffs[slot] = BuffTimer { entity_id: champ_id, until_tick: tick + dur_ticks, last_proc_tick: tick };
+    sim.entity_remove_buff(champ_id, "kg_red_buff");
+    let mut b = make_timed_buff("kg_red_buff", dur_ticks);
+    b.attack_mult = 8;
+    b.attack_speed_mult = 8;
+    sim.add_buff(champ_id, &b);
+    if visible {
+        push_sfx("kg_buff_get");
+    }
+}
+
+/// Active procs at 10 Hz: Red Buff slow + Fixed true-damage burn, Tyrant lightning chain, Storm Awakening lightning & shield!
+fn tick_red_buff_burn_and_storm_aura(
+    sim: &mut StableSim<'_>,
+    rt: &mut MatchRuntime,
+    cfg: &KingsGorgeConfig,
+    tick: usize,
+    _rng_seed: u64,
+) {
+    // A. Red Buff slow + true burn proc (every 72 ticks = 1.2s while engaging an enemy in range)
+    for s in 0..10 {
+        let holder = rt.red_buffs[s];
+        if holder.until_tick <= tick || tick.saturating_sub(holder.last_proc_tick) < 72 {
+            continue;
+        }
+        let Some(me) = sim.get_entity(holder.entity_id) else { continue };
+        if !me.is_alive() { continue; }
+        let (mx, my) = me.pos();
+        let my_team = me.team();
+        let lvl = me.level().max(1);
+        if let Some(target_id) = find_nearest_enemy_in_range(sim, my_team, (mx, my), 95_000, true) {
+            let burn = cfg.tuning.red_burn_dmg as usize + lvl * 7;
+            sim.deal_damage_typed(holder.entity_id, target_id, burn, DamageTypeV1::Fixed, AttackTypeV1::Dot);
+            let mut slow = make_timed_buff("kg_red_slow", 90);
+            slow.move_speed_mult = -(cfg.tuning.red_slow_pct as i32);
+            sim.add_buff(target_id, &slow);
+            rt.red_buffs[s].last_proc_tick = tick;
+        }
+    }
+
+    // B. Tyrant / Shadow Tyrant Chain Lightning (every 2.5s in hero combat)
+    for team in 0..2 {
+        if rt.tyrant_buff_until[team] > tick && tick % 150 == 0 {
+            let is_shadow = rt.tyrant_buff_shadow[team];
+            let dmg = if is_shadow { 145 } else { 85 };
+            let mut strikes = Vec::new();
+            for i in 0..sim.champion_count() {
+                let cid = sim.champion_id_at(i);
+                if let Some(e) = sim.get_entity(cid) {
+                    if e.is_alive() && e.team() == team {
+                        if let Some(tid) = find_nearest_enemy_in_range(sim, team, e.pos(), 110_000, true) {
+                            strikes.push((cid, tid));
+                        }
+                    }
+                }
+            }
+            for (atk, tgt) in strikes {
+                sim.deal_damage_typed(atk, tgt, dmg, DamageTypeV1::Ap, AttackTypeV1::Skill);
+            }
+        }
+    }
+
+    // C. Storm Dragon Awakening (90s: refreshing 20% max-HP shield every 5s + automatic true-damage thunder every 1.5s)
+    for team in 0..2 {
+        if rt.storm_buff_until[team] <= tick { continue; }
+        if tick.saturating_sub(rt.storm_last_shield[team]) >= 300 {
+            rt.storm_last_shield[team] = tick;
+            let mut champs = Vec::new();
+            for i in 0..sim.champion_count() {
+                let cid = sim.champion_id_at(i);
+                if let Some(e) = sim.get_entity(cid) {
+                    if e.is_alive() && e.team() == team {
+                        champs.push((cid, (e.hp().1 * 20) / 100));
+                    }
+                }
+            }
+            for (cid, sh) in champs {
+                sim.entity_add_shield(cid, sh.max(250), 300);
+            }
+        }
+        if tick.saturating_sub(rt.storm_last_strike[team]) >= 90 {
+            rt.storm_last_strike[team] = tick;
+            let mut bolts = Vec::new();
+            for i in 0..sim.champion_count() {
+                let cid = sim.champion_id_at(i);
+                if let Some(e) = sim.get_entity(cid) {
+                    if e.is_alive() && e.team() == team {
+                        if let Some(tid) = find_nearest_enemy_in_range(sim, team, e.pos(), 120_000, false) {
+                            if let Some(te) = sim.get_entity(tid) {
+                                let dmg = ((te.hp().1 * 4) / 100).max(90);
+                                bolts.push((cid, tid, dmg));
+                            }
+                        }
+                    }
+                }
+            }
+            for (atk, tgt, dmg) in bolts {
+                sim.deal_damage_typed(atk, tgt, dmg, DamageTypeV1::Fixed, AttackTypeV1::Skill);
+            }
+        }
+    }
+}
+
+// ==================== 2. TOWERS, HEAL PACKS & CRYSTAL ====================
+
+fn tick_mid_hg_towers(sim: &mut StableSim<'_>, rt: &mut MatchRuntime, tick: usize, visible: bool) {
+    for team in 0..2 {
+        if !rt.mid_hg_alive[team] || rt.mid_hg_id[team] == usize::MAX {
+            continue;
+        }
+        let eid = rt.mid_hg_id[team];
+        let alive = sim.get_entity(eid).is_some_and(|e| e.is_alive());
+        if !alive {
+            rt.mid_hg_alive[team] = false;
+            rt.mid_hg_id[team] = usize::MAX;
+            rt.hg_alive_mask[team] &= !0b010;
+            if visible && tick.saturating_sub(rt.last_turret_warn) >= 300 {
+                rt.last_turret_warn = tick;
+                if rt.cfg.rules.banners {
+                    push_banner(BannerEvent {
+                        title: if team == 0 { "蓝方中路高地塔已被摧毁！" } else { "红方中路高地塔已被摧毁！" }.to_string(),
+                        subtitle: "敌军中路超级兵即将出动！".to_string(),
+                        accent_rgba: 0xF0A048FF,
+                        sfx_key: "kg_turret_warn",
+                        voice_key: "turret_destroyed",
+                    });
+                } else {
+                    push_sfx("kg_turret_warn");
+                }
+            }
+            continue;
+        }
+        // Keep stationary at exact Mid Highground pad & fire tower-grade shots every 42 ticks
+        let pos = if team == 0 { map_data::MID_HG_BLUE } else { map_data::MID_HG_RED };
+        if tick.saturating_sub(rt.mid_hg_last_atk[team]) >= 42 {
+            if let Some(tgt) = find_nearest_enemy_in_range(sim, team, pos, 78_000, false) {
+                let atk = (640 * rt.cfg.tuning.tower_atk_pct as usize) / 100;
+                sim.deal_damage(eid, tgt, atk, 0, AttackTypeV1::BaseAttack);
+                rt.mid_hg_last_atk[team] = tick;
+            }
+        }
+    }
+}
+
+fn tick_heal_packs(
+    sim: &mut StableSim<'_>,
+    rt: &mut MatchRuntime,
+    cfg: &KingsGorgeConfig,
+    tick: usize,
+    visible: bool,
+) {
+    let respawn_cd = cfg.sec_to_ticks(60);
+    for idx in 0..6 {
+        let team = idx / 3;
+        let lane_i = idx % 3;
+        if !rt.heal_ready[idx] {
+            if tick >= rt.heal_respawn[idx] {
+                rt.heal_ready[idx] = true;
+            }
+            continue;
+        }
+        let pos = if team == 0 { map_data::HEAL_PACKS_BLUE[lane_i] } else { map_data::HEAL_PACKS_RED[lane_i] };
+        let r2 = 44_000u64 * 44_000u64;
+        let mut picker = None;
+        for i in 0..sim.champion_count() {
+            let cid = sim.champion_id_at(i);
+            if let Some(e) = sim.get_entity(cid) {
+                if e.is_alive() && e.team() == team {
+                    let (hp, mhp) = e.hp();
+                    if mhp > 0 && hp * 100 / mhp <= 88 && dist_sq_pos(e.pos().0, e.pos().1, pos.0, pos.1) <= r2 {
+                        picker = Some((cid, (mhp * cfg.tuning.heal_pack_pct as usize) / 100));
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some((cid, amt)) = picker {
+            sim.heal(cid, cid, amt.max(80));
+            let mut b = make_timed_buff("kg_heal_pack_haste", 120);
+            b.move_speed_mult = 12;
+            sim.add_buff(cid, &b);
+            rt.heal_ready[idx] = false;
+            rt.heal_respawn[idx] = tick + respawn_cd;
+            if visible {
+                push_sfx("kg_heal_pack");
+            }
+        }
+    }
+}
+
+fn tick_tower_protection_and_crystal(
+    sim: &mut StableSim<'_>,
+    rt: &mut MatchRuntime,
+    cfg: &KingsGorgeConfig,
+    tick: usize,
+    visible: bool,
+) {
+    let early_guard_end = cfg.sec_to_ticks(240); // 4:00 standard / 2:00 fast
+    let mut top_t2_alive = [false; 2];
+    let mut bot_t2_alive = [false; 2];
+    let mut top_hg_alive = [false; 2];
+    let mut bot_hg_alive = [false; 2];
+
+    let mut backdoor_buffs = Vec::new();
+    let mut crystal_updates = Vec::new();
+
+    for i in 0..sim.entity_count() {
+        let Some(e) = sim.entity_at(i) else { continue };
+        if !e.is_alive() { continue; }
+        let kind = e.kind();
+        let team = e.team();
+        if team >= 2 { continue; }
+        let pos = e.pos();
+
+        if kind == Some(EntityKindV1::Tower) {
+            // Classify tower position for Vision Spirit & Super Minion triggers
+            if team == 0 {
+                if dist_sq_pos(pos.0, pos.1, 48_000, 528_000) < 60_000u64 * 60_000u64 { top_t2_alive[0] = true; }
+                if dist_sq_pos(pos.0, pos.1, 432_000, 912_000) < 60_000u64 * 60_000u64 { bot_t2_alive[0] = true; }
+                if dist_sq_pos(pos.0, pos.1, 48_000, 720_000) < 60_000u64 * 60_000u64 { top_hg_alive[0] = true; }
+                if dist_sq_pos(pos.0, pos.1, 240_000, 912_000) < 60_000u64 * 60_000u64 { bot_hg_alive[0] = true; }
+            } else {
+                if dist_sq_pos(pos.0, pos.1, 528_000, 48_000) < 60_000u64 * 60_000u64 { top_t2_alive[1] = true; }
+                if dist_sq_pos(pos.0, pos.1, 912_000, 432_000) < 60_000u64 * 60_000u64 { bot_t2_alive[1] = true; }
+                if dist_sq_pos(pos.0, pos.1, 720_000, 48_000) < 60_000u64 * 60_000u64 { top_hg_alive[1] = true; }
+                if dist_sq_pos(pos.0, pos.1, 912_000, 240_000) < 60_000u64 * 60_000u64 { bot_hg_alive[1] = true; }
+            }
+
+            // 0-4:00 Early Turret Protection + No-Minion Backdoor Guard
+            let has_enemy_minion = has_enemy_minion_near(sim, team, pos, 95_000);
+            let mut reduce = 0usize;
+            if tick < early_guard_end {
+                reduce += 35;
+            }
+            if !has_enemy_minion {
+                reduce += 55;
+            }
+            if reduce > 0 {
+                backdoor_buffs.push((e.id(), reduce.min(80)));
+            }
+        } else if kind == Some(EntityKindV1::Nexus) {
+            let (hp, mhp) = e.hp();
+            let has_enemy_minion = has_enemy_minion_near(sim, team, pos, 115_000);
+            let all_hg_alive = top_hg_alive[team] && bot_hg_alive[team] && rt.mid_hg_alive[team];
+            crystal_updates.push((e.id(), team, hp, mhp, has_enemy_minion, all_hg_alive));
+        }
+    }
+
+    for (tid, reduce) in backdoor_buffs {
+        sim.entity_remove_buff(tid, "kg_tower_guard");
+        let mut b = make_timed_buff("kg_tower_guard", 45);
+        b.damaged_reduce = reduce;
+        sim.add_buff(tid, &b);
+    }
+
+    for (nid, team, hp, mhp, has_minion, all_hg_alive) in crystal_updates {
+        if hp < rt.nexus_last_hp[team] {
+            rt.nexus_last_dmg_tick[team] = tick;
+            if visible && tick.saturating_sub(rt.last_crystal_warn) >= 900 {
+                rt.last_crystal_warn = tick;
+                if cfg.rules.banners {
+                    push_banner(BannerEvent {
+                        title: if team == 0 { "蓝方水晶正在被攻击！" } else { "红方水晶正在被攻击！" }.to_string(),
+                        subtitle: "全员火速回防高地！".to_string(),
+                        accent_rgba: 0xEB4B55FF,
+                        sfx_key: "kg_crystal_warn",
+                        voice_key: "crystal_attacked",
+                    });
+                }
+            }
+        }
+        rt.nexus_last_hp[team] = hp;
+
+        // Protect Crystal while all 3 Highground towers stand (or no enemy minions)
+        sim.entity_remove_buff(nid, "kg_crystal_guard");
+        if all_hg_alive || !has_minion {
+            let mut b = make_timed_buff("kg_crystal_guard", 45);
+            b.damaged_reduce = if all_hg_alive { 95 } else { 65 };
+            sim.add_buff(nid, &b);
+        }
+
+        // Crystal out-of-combat regen after 8s (480 ticks)
+        if hp < mhp && tick.saturating_sub(rt.nexus_last_dmg_tick[team]) >= 480 {
+            let regen = (mhp / 40).max(40);
+            sim.entity_set_hp(nid, (hp + regen).min(mhp));
+            rt.nexus_last_hp[team] = (hp + regen).min(mhp);
+        }
+    }
+
+    // Update highground bitmasks & trigger Vision Spirits when side T2 falls (after 10s grace)
+    if tick > 600 {
+        for team in 0..2 {
+            let mut mask = 0u8;
+            if top_hg_alive[team] { mask |= 0b001; }
+            if rt.mid_hg_alive[team] { mask |= 0b010; }
+            if bot_hg_alive[team] { mask |= 0b100; }
+            rt.hg_alive_mask[team] = mask;
+
+            if !top_t2_alive[team] && !rt.vision[team * 2].active {
+                rt.vision[team * 2].active = true;
+            }
+            if !bot_t2_alive[team] && !rt.vision[team * 2 + 1].active {
+                rt.vision[team * 2 + 1].active = true;
+            }
+        }
+    }
+}
+
+// ==================== 3. EXTRA JUNGLE CAMPS (WOLF & BOAR), SPACE SPIRIT, PORTAL, RED FALCON, VISION ====================
+
+fn tick_extra_jungle_camps(sim: &mut StableSim<'_>, rt: &mut MatchRuntime, cfg: &KingsGorgeConfig, tick: usize) {
+    let resp_cd = cfg.sec_to_ticks(70);
+    let hp_scale = cfg.tuning.jungle_hp_pct as usize;
+
+    for team in 0..2 {
+        // Wolf (魔种狼)
+        if rt.wolf_id[team] != usize::MAX {
+            let alive = sim.get_entity(rt.wolf_id[team]).is_some_and(|e| e.is_alive());
+            if !alive {
+                rt.wolf_id[team] = usize::MAX;
+                rt.wolf_respawn[team] = tick + resp_cd;
+                let pos = if team == 0 { map_data::WOLF_BLUE } else { map_data::WOLF_RED };
+                reward_nearest_killer(sim, pos, 55, 0);
+            }
+        } else if tick >= rt.wolf_respawn[team] {
+            let pos = if team == 0 { map_data::WOLF_BLUE } else { map_data::WOLF_RED };
+            let st = StatV1 {
+                attack: 26 + (tick / 3600) * 4,
+                hp: ((520 + (tick / 3600) * 90) * hp_scale) / 100,
+                defence: 10,
+                move_speed: 650,
+                ..Default::default()
+            };
+            let atk = UnitAttackV1 {
+                attack_ratio: 100, attack: 0, range: 22_000, cooltime: 36, duration: 24,
+                start_timing: 14, cancelable: false, attack_type: AttackTypeV1::BaseAttack.code(),
+            };
+            // Spawn as neutral team 2 so BOTH teams can target & clear it!
+            if let Some(eid) = sim.spawn_unit("kg_wolf", 0, 2, pos.0, pos.1, 60 * 60 * 30, &st, &atk) {
+                rt.wolf_id[team] = eid;
+            }
+        }
+
+        // Boar (魔种野猪 / 三猪)
+        if rt.boar_id[team] != usize::MAX {
+            let alive = sim.get_entity(rt.boar_id[team]).is_some_and(|e| e.is_alive());
+            if !alive {
+                rt.boar_id[team] = usize::MAX;
+                rt.boar_respawn[team] = tick + resp_cd;
+                let pos = if team == 0 { map_data::BOAR_BLUE } else { map_data::BOAR_RED };
+                reward_nearest_killer(sim, pos, 60, 0);
+            }
+        } else if tick >= rt.boar_respawn[team] {
+            let pos = if team == 0 { map_data::BOAR_BLUE } else { map_data::BOAR_RED };
+            let st = StatV1 {
+                attack: 28 + (tick / 3600) * 4,
+                hp: ((580 + (tick / 3600) * 100) * hp_scale) / 100,
+                defence: 12,
+                move_speed: 620,
+                ..Default::default()
+            };
+            let atk = UnitAttackV1 {
+                attack_ratio: 100, attack: 0, range: 22_000, cooltime: 36, duration: 24,
+                start_timing: 14, cancelable: false, attack_type: AttackTypeV1::BaseAttack.code(),
+            };
+            if let Some(eid) = sim.spawn_unit("kg_boar", 0, 2, pos.0, pos.1, 60 * 60 * 30, &st, &atk) {
+                rt.boar_id[team] = eid;
+            }
+        }
+    }
+}
+
+fn tick_space_spirit(
+    sim: &mut StableSim<'_>,
+    rt: &mut MatchRuntime,
+    cfg: &KingsGorgeConfig,
+    tick: usize,
+    visible: bool,
+) {
+    let portal_close_tick = cfg.sec_to_ticks(600); // 10:00
+    if tick >= portal_close_tick {
+        rt.portal_closed = true;
+        rt.portal_unlocked = false;
+        return;
+    }
+
+    if rt.space_spirit_id != usize::MAX {
+        let alive = sim.get_entity(rt.space_spirit_id).is_some_and(|e| e.is_alive());
+        if !alive {
+            rt.space_spirit_id = usize::MAX;
+            if tick < cfg.sec_to_ticks(240) {
+                rt.space_spirit_respawn = tick + cfg.sec_to_ticks(60);
+            } else {
+                rt.space_spirit_respawn = usize::MAX;
+            }
+            reward_nearest_killer(sim, map_data::SPACE_SPIRIT_POS, 25, 10);
+            if !rt.portal_unlocked {
+                rt.portal_unlocked = true;
+                if visible && cfg.rules.banners {
+                    push_banner(BannerEvent {
+                        title: "对抗路 · 原初法阵已激活".to_string(),
+                        subtitle: "英雄可借法阵吟唱 3 秒传送支援正面战场！".to_string(),
+                        accent_rgba: 0x4EDCE8FF,
+                        sfx_key: "kg_portal",
+                        voice_key: "portal_open",
+                    });
+                }
+            }
+        }
+    } else if tick >= rt.space_spirit_respawn && tick < cfg.sec_to_ticks(240) {
+        let pos = map_data::SPACE_SPIRIT_POS;
+        let st = StatV1 {
+            attack: 12,
+            hp: ((560 + (tick / 3600) * 85) * cfg.tuning.jungle_hp_pct as usize) / 100,
+            defence: 8,
+            move_speed: 680,
+            ..Default::default()
+        };
+        let atk = UnitAttackV1 {
+            attack_ratio: 100, attack: 0, range: 20_000, cooltime: 45, duration: 24,
+            start_timing: 12, cancelable: false, attack_type: AttackTypeV1::BaseAttack.code(),
+        };
+        if let Some(eid) = sim.spawn_unit("kg_space_spirit", 0, 2, pos.0, pos.1, 60 * 60 * 5, &st, &atk) {
+            rt.space_spirit_id = eid;
+        }
+    }
+}
+
+fn tick_primal_portal(
+    sim: &mut StableSim<'_>,
+    rt: &mut MatchRuntime,
+    cfg: &KingsGorgeConfig,
+    tick: usize,
+    visible: bool,
+) {
+    if !rt.portal_unlocked || rt.portal_closed || tick < rt.portal_cd_until {
+        rt.portal_channeler = usize::MAX;
+        return;
+    }
+    let portal = map_data::PRIMAL_PORTAL_POS;
+    let r2 = 42_000u64 * 42_000u64;
+
+    // Validate ongoing channeler
+    if rt.portal_channeler != usize::MAX {
+        let still_on = sim.get_entity(rt.portal_channeler).is_some_and(|e| {
+            e.is_alive() && e.cc_count() == 0 && dist_sq_pos(e.pos().0, e.pos().1, portal.0, portal.1) <= r2
+        });
+        if !still_on {
+            rt.portal_channeler = usize::MAX;
+        } else if tick.saturating_sub(rt.portal_channel_start) >= 180 {
+            // 3.0s channel complete -> teleport to Farm-side river/lane support anchor!
+            let eid = rt.portal_channeler;
+            let team = sim.get_entity(eid).map_or(0, |e| e.team());
+            let dest = if team == 0 {
+                map_data::nearest_walkable(640_000, 864_000)
+            } else {
+                map_data::nearest_walkable(864_000, 640_000)
+            };
+            sim.entity_set_pos(eid, dest.0, dest.1);
+            rt.portal_channeler = usize::MAX;
+            rt.portal_cd_until = tick + cfg.sec_to_ticks(90);
+            if visible {
+                push_sfx("kg_portal");
+            }
+            return;
+        }
+    }
+
+    // Look for new channeler standing on portal
+    if rt.portal_channeler == usize::MAX {
+        for i in 0..sim.champion_count() {
+            let cid = sim.champion_id_at(i);
+            if let Some(e) = sim.get_entity(cid) {
+                if e.is_alive() && e.cc_count() == 0 && dist_sq_pos(e.pos().0, e.pos().1, portal.0, portal.1) <= r2 {
+                    rt.portal_channeler = cid;
+                    rt.portal_channel_start = tick;
+                    break;
+                }
+            }
+        }
+    }
+}
+
+fn tick_red_falcon(sim: &mut StableSim<'_>, rt: &mut MatchRuntime, cfg: &KingsGorgeConfig, tick: usize) {
+    let spawn_tick = cfg.sec_to_ticks(30);
+    if !rt.red_falcon_spawned && tick >= spawn_tick {
+        rt.red_falcon_spawned = true;
+        let pos = map_data::RED_FALCON_POS;
+        let st = StatV1 {
+            attack: 22,
+            hp: (560 * cfg.tuning.jungle_hp_pct as usize) / 100,
+            defence: 10,
+            move_speed: 700,
+            ..Default::default()
+        };
+        let atk = UnitAttackV1 {
+            attack_ratio: 100, attack: 0, range: 26_000, cooltime: 40, duration: 24,
+            start_timing: 14, cancelable: false, attack_type: AttackTypeV1::BaseAttack.code(),
+        };
+        if let Some(eid) = sim.spawn_unit("kg_red_falcon", 0, 2, pos.0, pos.1, 60 * 60 * 6, &st, &atk) {
+            rt.red_falcon_id = eid;
+        }
+    } else if rt.red_falcon_id != usize::MAX {
+        let Some(f) = sim.get_entity(rt.red_falcon_id) else {
+            rt.red_falcon_id = usize::MAX;
+            reward_nearest_killer(sim, map_data::RED_FALCON_POS, 30, 20);
+            return;
+        };
+        if !f.is_alive() {
+            rt.red_falcon_id = usize::MAX;
+            reward_nearest_killer(sim, map_data::RED_FALCON_POS, 30, 20);
+            return;
+        }
+        // Signature Red Falcon wing-gust knockback when damaged & melee hero close!
+        let (hp, mhp) = f.hp();
+        let fpos = f.pos();
+        if hp < mhp && tick.saturating_sub(rt.red_falcon_last_kb) >= 240 {
+            let mut pushed = Vec::new();
+            for i in 0..sim.champion_count() {
+                let cid = sim.champion_id_at(i);
+                if let Some(c) = sim.get_entity(cid) {
+                    if c.is_alive() && dist_sq_pos(c.pos().0, c.pos().1, fpos.0, fpos.1) <= 55_000u64 * 55_000u64 {
+                        pushed.push(cid);
+                    }
+                }
+            }
+            if !pushed.is_empty() {
+                for cid in pushed {
+                    sim.entity_knockback(rt.red_falcon_id, cid, 2400, 12);
+                }
+                rt.red_falcon_last_kb = tick;
+            }
+        }
+    }
+}
+
+fn tick_vision_spirits(sim: &mut StableSim<'_>, rt: &mut MatchRuntime, _tick: usize) {
+    for i in 0..4 {
+        if !rt.vision[i].active { continue; }
+        let path = match i {
+            0 => &map_data::VISION_PATH_BLUE_TOP,
+            1 => &map_data::VISION_PATH_BLUE_BOT,
+            2 => &map_data::VISION_PATH_RED_TOP,
+            _ => &map_data::VISION_PATH_RED_BOT,
+        };
+        let target = path[rt.vision[i].wp_idx % path.len()];
+        let (vx, vy) = rt.vision[i].pos;
+        let dx = target.0 as i64 - vx as i64;
+        let dy = target.1 as i64 - vy as i64;
+        let dist = ((dx * dx + dy * dy) as f64).sqrt();
+        if dist < 12_000.0 {
+            rt.vision[i].wp_idx = (rt.vision[i].wp_idx + 1) % path.len();
+        } else {
+            let step = 11_000.0;
+            rt.vision[i].pos = (
+                (vx as f64 + (dx as f64 / dist) * step) as u64,
+                (vy as f64 + (dy as f64 / dist) * step) as u64,
+            );
+        }
+        // Reveal stealthed enemies within 115,000 radius of patrolling Vision Spirit!
+        let my_team = rt.vision[i].team;
+        let vpos = rt.vision[i].pos;
+        let mut reveal_ids = Vec::new();
+        for c in 0..sim.champion_count() {
+            let cid = sim.champion_id_at(c);
+            if let Some(e) = sim.get_entity(cid) {
+                if e.is_alive() && e.team() != my_team
+                    && dist_sq_pos(e.pos().0, e.pos().1, vpos.0, vpos.1) <= 115_000u64 * 115_000u64
+                {
+                    reveal_ids.push(cid);
+                }
+            }
+        }
+        for cid in reveal_ids {
+            sim.entity_set_invisible(cid, 0);
+        }
+    }
+}
+
+// ==================== 4. EPIC DRAGONS (TYRANT / OVERLORD -> 10m SHADOW -> 20m STORM DRAGON) ====================
+
+fn tick_epic_dragons(
+    sim: &mut StableSim<'_>,
+    rt: &mut MatchRuntime,
+    cfg: &KingsGorgeConfig,
+    tick: usize,
+    visible: bool,
+) {
+    let shadow_tick = cfg.sec_to_ticks(600); // 10:00
+    let storm_tick = cfg.sec_to_ticks(1200); // 20:00
+    let dragon_resp = cfg.sec_to_ticks(150);
+
+    if tick >= shadow_tick && !rt.announced_shadow {
+        rt.announced_shadow = true;
+        if visible && cfg.rules.banners {
+            push_banner(BannerEvent {
+                title: "暗影进化 · 决战中后期".to_string(),
+                subtitle: "暴君与主宰进化为暗影暴君与暗影主宰，炮车加入兵线！".to_string(),
+                accent_rgba: 0xA85CE8FF,
+                sfx_key: "kg_overlord",
+                voice_key: "overlord_spawn",
+            });
+        }
+    }
+    if tick >= storm_tick && !rt.announced_storm {
+        rt.announced_storm = true;
+        if visible && cfg.rules.banners {
+            push_banner(BannerEvent {
+                title: "风暴龙王降临王者峡谷！".to_string(),
+                subtitle: "击杀风暴龙王获得「风暴觉醒」与三路风暴先锋，终结比赛！".to_string(),
+                accent_rgba: 0x5AD2FFFF,
+                sfx_key: "kg_storm_dragon",
+                voice_key: "storm_dragon_spawn",
+            });
+        }
+    }
+
+    let mut tyrant_now = false;
+    let mut overlord_now = false;
+    let mut overlord_id = None;
+    let mut overlord_hp = (0usize, 0usize);
+
+    for i in 0..sim.entity_count() {
+        let Some(e) = sim.entity_at(i) else { continue };
+        if !e.is_alive() { continue; }
+        match e.kind() {
+            Some(EntityKindV1::Serpen) => tyrant_now = true,
+            Some(EntityKindV1::Epic) => {
+                overlord_now = true;
+                overlord_id = Some(e.id());
+                overlord_hp = e.hp();
+            }
+            _ => {}
+        }
+    }
+
+    // 20:00 Storm Dragon active combat lightning + anti-heal!
+    if tick >= storm_tick && overlord_now && overlord_hp.0 < overlord_hp.1 {
+        if let Some(oid) = overlord_id {
+            if tick % 120 == 0 {
+                let mut victims = Vec::new();
+                for i in 0..sim.champion_count() {
+                    let cid = sim.champion_id_at(i);
+                    if let Some(e) = sim.get_entity(cid) {
+                        if e.is_alive() && dist_sq_pos(e.pos().0, e.pos().1, map_data::OVERLORD_POS.0, map_data::OVERLORD_POS.1) <= 135_000u64 * 135_000u64 {
+                            victims.push((cid, (e.hp().1 * 7) / 100));
+                            if victims.len() >= 3 { break; }
+                        }
+                    }
+                }
+                for (cid, dmg) in victims {
+                    sim.deal_damage_typed(oid, cid, dmg.max(110), DamageTypeV1::Fixed, AttackTypeV1::Skill);
+                    let mut anti = make_timed_buff("kg_storm_grievous", 180);
+                    anti.heal_reduce = 50;
+                    sim.add_buff(cid, &anti);
+                }
+            }
+        }
+    }
+
+    // Tyrant kill transition
+    if rt.tyrant_alive && !tyrant_now {
+        rt.tyrant_respawn = tick + dragon_resp;
+        if let Some((team, _)) = find_nearest_team(sim, map_data::TYRANT_POS, 210_000) {
+            let is_shadow = tick >= shadow_tick;
+            rt.tyrant_buff_until[team] = tick + cfg.sec_to_ticks(90);
+            rt.tyrant_buff_shadow[team] = is_shadow;
+            rt.primal_bond_until[team] = tick + cfg.sec_to_ticks(90);
+            grant_team_gold(sim, team, if is_shadow { 90 } else { 55 });
+            if visible && cfg.rules.banners {
+                push_banner(BannerEvent {
+                    title: format!("{}击杀了{}！", if team == 0 { "蓝方" } else { "红方" }, if is_shadow { "暗影暴君" } else { "暴君" }),
+                    subtitle: "全队获得 90 秒君临闪电链增益！".to_string(),
+                    accent_rgba: 0xECBC48FF,
+                    sfx_key: "kg_tyrant",
+                    voice_key: "tyrant_kill",
+                });
+            }
+        }
+    }
+    rt.tyrant_alive = tyrant_now;
+
+    // Overlord / Storm Dragon kill transition
+    if rt.overlord_alive && !overlord_now {
+        rt.overlord_respawn = tick + dragon_resp;
+        if let Some((team, _)) = find_nearest_team(sim, map_data::OVERLORD_POS, 210_000) {
+            let is_storm = tick >= storm_tick;
+            let is_shadow = tick >= shadow_tick;
+            if is_storm {
+                rt.storm_buff_until[team] = tick + cfg.sec_to_ticks(90);
+                rt.overlord_pending_waves[team] = 3;
+                rt.overlord_is_storm_vg[team] = true;
+                rt.overlord_next_wave_tick[team] = tick + 60;
+                grant_team_gold(sim, team, 130);
+                if visible && cfg.rules.banners {
+                    push_banner(BannerEvent {
+                        title: format!("{}击杀了风暴龙王！", if team == 0 { "蓝方" } else { "红方" }),
+                        subtitle: "全队觉醒风暴天雷与护盾，三路风暴先锋出击！".to_string(),
+                        accent_rgba: 0x5AD2FFFF,
+                        sfx_key: "kg_storm_dragon",
+                        voice_key: "storm_dragon_kill",
+                    });
+                }
+            } else {
+                rt.overlord_pending_waves[team] = 2;
+                rt.overlord_is_storm_vg[team] = false;
+                rt.overlord_next_wave_tick[team] = tick + 60;
+                rt.primal_bond_until[team] = tick + cfg.sec_to_ticks(90);
+                grant_team_gold(sim, team, if is_shadow { 95 } else { 75 });
+                if visible && cfg.rules.banners {
+                    push_banner(BannerEvent {
+                        title: format!("{}击杀了{}！", if team == 0 { "蓝方" } else { "红方" }, if is_shadow { "暗影主宰" } else { "主宰" }),
+                        subtitle: "三路主宰先锋集结推进！".to_string(),
+                        accent_rgba: 0xA85CE8FF,
+                        sfx_key: "kg_overlord",
+                        voice_key: "overlord_kill",
+                    });
+                }
+            }
+        }
+    }
+    rt.overlord_alive = overlord_now;
+
+    // Spawn pending Overlord / Storm Vanguards down all 3 lanes!
+    for team in 0..2 {
+        if rt.overlord_pending_waves[team] > 0 && tick >= rt.overlord_next_wave_tick[team] {
+            rt.overlord_pending_waves[team] -= 1;
+            rt.overlord_next_wave_tick[team] = tick + cfg.sec_to_ticks(24);
+            let is_storm = rt.overlord_is_storm_vg[team];
+            spawn_lane_vanguards(sim, team, tick, is_storm, &cfg);
+        }
+    }
+}
+
+fn spawn_lane_vanguards(sim: &mut StableSim<'_>, team: usize, tick: usize, is_storm: bool, cfg: &KingsGorgeConfig) {
+    let mins = tick / 3600;
+    let base_hp = if is_storm { 3400 + mins * 260 } else { 1900 + mins * 170 };
+    let hp = (base_hp * cfg.tuning.minion_hp_pct as usize) / 100;
+    let atk = if is_storm { 185 + mins * 16 } else { 115 + mins * 12 };
+    let name = match (team, is_storm) {
+        (0, false) => "kg_vanguard_blue",
+        (1, false) => "kg_vanguard_red",
+        (0, true) => "kg_storm_vanguard_blue",
+        _ => "kg_storm_vanguard_red",
+    };
+    let spawns = if team == 0 {
+        [(48_000, 688_000), (208_000, 752_000), (272_000, 912_000)]
+    } else {
+        [(688_000, 48_000), (752_000, 208_000), (912_000, 272_000)]
+    };
+    let st = StatV1 { attack: atk, hp, defence: 24, magic_resistance: 20, move_speed: 880, ..Default::default() };
+    let ua = UnitAttackV1 {
+        attack_ratio: 100, attack: 0, range: 36_000, cooltime: 44, duration: 24,
+        start_timing: 14, cancelable: false, attack_type: AttackTypeV1::BaseAttack.code(),
+    };
+    for (x, y) in spawns {
+        let _ = sim.spawn_unit(name, 0, team, x, y, 60 * 150, &st, &ua);
+    }
+}
+
+// ==================== 5. BALLISTA (4m) -> CANNON (10m) & HIGHGROUND SUPER MINIONS ====================
+
+fn tick_siege_and_super_waves(sim: &mut StableSim<'_>, rt: &mut MatchRuntime, cfg: &KingsGorgeConfig, tick: usize) {
+    let ballista_start = cfg.sec_to_ticks(240); // 4:00
+    let cannon_start = cfg.sec_to_ticks(600);   // 10:00
+    let period = cfg.sec_to_ticks(30);
+
+    if tick < ballista_start || tick.saturating_sub(rt.last_siege_tick) < period {
+        return;
+    }
+    rt.last_siege_tick = tick;
+    let mins = tick / 3600;
+    let is_cannon = tick >= cannon_start;
+
+    for team in 0..2 {
+        let enemy = 1 - team;
+        let spawns = if team == 0 {
+            [(48_000, 720_000), (192_000, 768_000), (240_000, 912_000)]
+        } else {
+            [(720_000, 48_000), (768_000, 192_000), (912_000, 240_000)]
+        };
+        for lane_i in 0..3 {
+            let enemy_hg_broken = (rt.hg_alive_mask[enemy] & (1 << lane_i)) == 0;
+            let (name, base_hp, atk, range) = if enemy_hg_broken {
+                (
+                    if team == 0 { "kg_super_blue" } else { "kg_super_red" },
+                    1800 + mins * 145,
+                    110 + mins * 10,
+                    28_000,
+                )
+            } else if is_cannon {
+                (
+                    if team == 0 { "kg_cannon_blue" } else { "kg_cannon_red" },
+                    1650 + mins * 140,
+                    125 + mins * 12,
+                    46_000,
+                )
+            } else {
+                (
+                    if team == 0 { "kg_ballista_blue" } else { "kg_ballista_red" },
+                    1250 + mins * 105,
+                    98 + mins * 9,
+                    44_000,
+                )
+            };
+            let hp = (base_hp * cfg.tuning.minion_hp_pct as usize) / 100;
+            let st = StatV1 { attack: atk, hp, defence: 20, magic_resistance: 15, move_speed: 850, ..Default::default() };
+            let ua = UnitAttackV1 {
+                attack_ratio: 100, attack: 0, range, cooltime: 48, duration: 24,
+                start_timing: 14, cancelable: false, attack_type: AttackTypeV1::BaseAttack.code(),
+            };
+            let (x, y) = spawns[lane_i];
+            let _ = sim.spawn_unit(name, 0, team, x, y, 60 * 120, &st, &ua);
+        }
+    }
+}
+
+// ==================== SNAPSHOT SYNC & HELPERS ====================
+
+fn sync_bus_state(sim: &StableSim<'_>, rt: &MatchRuntime, tick: usize, publish_render: bool) {
+    let Ok(mut b) = bus().lock() else { return };
+
+    // Always update O(1) AI objectives
+    b.ai_obj.match_tick = tick;
+    b.ai_obj.mid_hg_id = rt.mid_hg_id;
+    b.ai_obj.mid_hg_alive = rt.mid_hg_alive;
+    b.ai_obj.wolf_id = rt.wolf_id;
+    b.ai_obj.boar_id = rt.boar_id;
+    b.ai_obj.space_spirit_id = rt.space_spirit_id;
+    b.ai_obj.red_falcon_id = rt.red_falcon_id;
+    b.ai_obj.portal_unlocked = rt.portal_unlocked;
+    b.ai_obj.portal_closed = rt.portal_closed;
+    b.ai_obj.portal_cd_until = rt.portal_cd_until;
+    b.ai_obj.heal_packs_ready = rt.heal_ready;
+    for i in 0..10 {
+        b.ai_obj.player_spell[i] = rt.player_spells[i].code();
+        b.ai_obj.player_spell_ready_tick[i] = rt.player_spell_ready[i];
+    }
+    b.ai_obj.share_buff_active = rt.cfg.tactics.buff_handoff == BuffHandoff::ShareAfter10m
+        && tick >= rt.cfg.sec_to_ticks(600);
+
+    if !publish_render {
+        return;
+    }
+
+    let phase = if tick >= rt.cfg.sec_to_ticks(1200) {
+        DragonPhase::Storm
+    } else if tick >= rt.cfg.sec_to_ticks(600) {
+        DragonPhase::Shadow
+    } else if tick >= rt.cfg.sec_to_ticks(240) {
+        DragonPhase::Normal
+    } else {
+        DragonPhase::Early
+    };
+
+    let mut buff_vis = Vec::with_capacity(10);
+    for i in 0..sim.champion_count() {
+        let cid = sim.champion_id_at(i);
+        if let Some(e) = sim.get_entity(cid) {
+            if !e.is_alive() { continue; }
+            let has_blue = rt.blue_buffs.iter().any(|bt| bt.entity_id == cid && bt.until_tick > tick);
+            let has_red = rt.red_buffs.iter().any(|bt| bt.entity_id == cid && bt.until_tick > tick);
+            let has_storm = e.team() < 2 && rt.storm_buff_until[e.team()] > tick;
+            if has_blue || has_red || has_storm {
+                let (x, y) = e.pos();
+                buff_vis.push(BuffVisual { x, y, has_blue, has_red, has_storm });
+            }
+        }
+    }
+
+    let channel_prog = if rt.portal_channeler != usize::MAX {
+        (tick.saturating_sub(rt.portal_channel_start) as f32 / 180.0).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+
+    let mut vis_arr = [VisionVisual { active: false, team: 0, x: 0, y: 0 }; 4];
+    for i in 0..4 {
+        vis_arr[i] = VisionVisual {
+            active: rt.vision[i].active,
+            team: rt.vision[i].team,
+            x: rt.vision[i].pos.0,
+            y: rt.vision[i].pos.1,
+        };
+    }
+
+    b.render = RenderSnapshot {
+        active: true,
+        dragon_phase: phase,
+        tyrant_alive: rt.tyrant_alive,
+        tyrant_respawn_sec: (rt.tyrant_respawn.saturating_sub(tick) / 60) as u32,
+        overlord_alive: rt.overlord_alive,
+        overlord_respawn_sec: (rt.overlord_respawn.saturating_sub(tick) / 60) as u32,
+        storm_active: phase == DragonPhase::Storm,
+        tower_shield_active: tick < rt.cfg.sec_to_ticks(240),
+        buff_visuals: buff_vis,
+        heal_packs_ready: rt.heal_ready,
+        portal: PortalVisual {
+            unlocked: rt.portal_unlocked,
+            closed: rt.portal_closed,
+            x: map_data::PRIMAL_PORTAL_POS.0,
+            y: map_data::PRIMAL_PORTAL_POS.1,
+            channel_progress: channel_prog,
+        },
+        vision_spirits: vis_arr,
+        blue_buff_respawn: [
+            if rt.blue_camp_alive[0] { 0 } else { (rt.blue_camp_respawn[0].saturating_sub(tick) / 60) as u32 },
+            if rt.blue_camp_alive[1] { 0 } else { (rt.blue_camp_respawn[1].saturating_sub(tick) / 60) as u32 },
+        ],
+        red_buff_respawn: [
+            if rt.red_camp_alive[0] { 0 } else { (rt.red_camp_respawn[0].saturating_sub(tick) / 60) as u32 },
+            if rt.red_camp_alive[1] { 0 } else { (rt.red_camp_respawn[1].saturating_sub(tick) / 60) as u32 },
+        ],
+    };
+}
+
+fn find_nearest_alive_champion(sim: &StableSim<'_>, pos: (u64, u64), max_r: u64) -> Option<(usize, usize)> {
+    let mut best: Option<(usize, usize, u64)> = None;
+    let r2 = max_r * max_r;
+    for i in 0..sim.player_count().min(10) {
+        if let Some(p) = sim.player_at(i) {
+            if let Some(c) = p.champion() {
+                if c.is_alive() {
+                    let d2 = dist_sq_pos(c.pos().0, c.pos().1, pos.0, pos.1);
+                    if d2 <= r2 && best.map_or(true, |b| d2 < b.2) {
+                        best = Some((i, c.id(), d2));
+                    }
+                }
+            }
+        }
+    }
+    best.map(|(s, id, _)| (s, id))
+}
+
+fn find_nearest_team(sim: &StableSim<'_>, pos: (u64, u64), max_r: u64) -> Option<(usize, usize)> {
+    let (slot, eid) = find_nearest_alive_champion(sim, pos, max_r)?;
+    let team = sim.get_entity(eid)?.team();
+    (team < 2).then_some((team, slot))
+}
+
+fn find_player_slot_by_team_lane(
+    sim: &StableSim<'_>,
+    team: usize,
+    lane: LaneV1,
+) -> Option<(usize, usize)> {
+    for i in 0..sim.player_count().min(10) {
+        if let Some(p) = sim.player_at(i) {
+            if p.team() == team && p.lane() == Some(lane) {
+                if let Some(c) = p.champion() {
+                    return Some((i, c.id()));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_nearest_enemy_in_range(
+    sim: &StableSim<'_>,
+    my_team: usize,
+    pos: (u64, u64),
+    max_r: u64,
+    champions_only: bool,
+) -> Option<usize> {
+    let r2 = max_r * max_r;
+    let mut best: Option<(usize, u64)> = None;
+    if champions_only {
+        for i in 0..sim.champion_count() {
+            let cid = sim.champion_id_at(i);
+            if let Some(e) = sim.get_entity(cid) {
+                if e.is_alive() && e.team() != my_team {
+                    let d2 = dist_sq_pos(e.pos().0, e.pos().1, pos.0, pos.1);
+                    if d2 <= r2 && best.map_or(true, |b| d2 < b.1) {
+                        best = Some((cid, d2));
+                    }
+                }
+            }
+        }
+    } else {
+        for i in 0..sim.entity_count() {
+            if let Some(e) = sim.entity_at(i) {
+                if e.is_alive() && e.team() != my_team && e.team() < 2 {
+                    let d2 = dist_sq_pos(e.pos().0, e.pos().1, pos.0, pos.1);
+                    if d2 <= r2 && best.map_or(true, |b| d2 < b.1) {
+                        best = Some((e.id(), d2));
+                    }
+                }
+            }
+        }
+    }
+    best.map(|(id, _)| id)
+}
+
+fn has_enemy_minion_near(sim: &StableSim<'_>, tower_team: usize, pos: (u64, u64), max_r: u64) -> bool {
+    let r2 = max_r * max_r;
+    for i in 0..sim.entity_count() {
+        if let Some(e) = sim.entity_at(i) {
+            if e.is_alive() && e.team() != tower_team && e.team() < 2
+                && (e.is_minion() || e.kind() == Some(EntityKindV1::Summon))
+                && dist_sq_pos(e.pos().0, e.pos().1, pos.0, pos.1) <= r2
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn reward_nearest_killer(sim: &mut StableSim<'_>, pos: (u64, u64), killer_gold: i64, team_gold: i64) {
+    if let Some((slot, eid)) = find_nearest_alive_champion(sim, pos, 180_000) {
+        let team = sim.get_entity(eid).map_or(0, |e| e.team());
+        if let Some(pl) = sim.player_at(slot) {
+            sim.player_add_gold(pl.id(), killer_gold);
+        }
+        if team_gold > 0 && team < 2 {
+            grant_team_gold(sim, team, team_gold);
+        }
+    }
+}
+
+fn grant_team_gold(sim: &mut StableSim<'_>, team: usize, gold: i64) {
+    let mut pids = Vec::new();
+    for i in 0..sim.player_count() {
+        if let Some(p) = sim.player_at(i) {
+            if p.team() == team {
+                pids.push(p.id());
+            }
+        }
+    }
+    for pid in pids {
+        sim.player_add_gold(pid, gold);
+    }
+}

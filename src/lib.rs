@@ -1,0 +1,245 @@
+//! # King's Gorge (`kings_gorge` v1.0.0)
+//!
+//! Workshop-ready, 100% original, zero-lag Honor of Kings 5v5 map & rules overhaul
+//! for Teamfight Manager 2 (`0.8.0+`, Stable ABI level 13).
+//!
+//! Author: L-ku
+
+mod ai;
+mod audio;
+mod config;
+mod hud;
+mod map_data;
+mod map_def;
+mod mechanics;
+mod state;
+mod strategy_ui;
+mod summoner;
+
+use std::sync::Mutex;
+
+use mod_api_stable::{
+    declare_stable_mod, LogLevel, StableClient, StableExtension, StableHost, StableMod,
+};
+
+use crate::ai::KingsGorgePlayerAi;
+use crate::config::load_global_config;
+use crate::hud::HudState;
+use crate::map_def::KingsGorgeMapCustomizer;
+use crate::mechanics::KingsGorgeMatchHook;
+use crate::strategy_ui::StrategyUiController;
+
+struct KingsGorgeClientExt {
+    strategy_ui: StrategyUiController,
+    hud: Mutex<HudState>,
+}
+
+impl Default for KingsGorgeClientExt {
+    fn default() -> Self {
+        Self {
+            strategy_ui: StrategyUiController::default(),
+            hud: Mutex::new(HudState::default()),
+        }
+    }
+}
+
+impl StableExtension for KingsGorgeClientExt {
+    fn on_init(&self, _ctx: &mut StableClient<'_>) {
+        let _ = load_global_config();
+    }
+
+    fn post_update(&self, ctx: &mut StableClient<'_>, dt_micros: u64) {
+        self.strategy_ui.post_update(ctx);
+        if let Ok(mut h) = self.hud.lock() {
+            h.update(ctx, dt_micros);
+        }
+    }
+
+    fn pre_render(&self, ctx: &mut StableClient<'_>) {
+        if let Ok(h) = self.hud.lock() {
+            h.pre_render(ctx);
+        }
+    }
+
+    fn post_render(&self, ctx: &mut StableClient<'_>) {
+        if let Ok(h) = self.hud.lock() {
+            h.post_render(ctx);
+        }
+    }
+}
+
+fn init(host: &StableHost) -> StableMod {
+    let v = host.game_version();
+    host.log(
+        LogLevel::Info,
+        &format!(
+            "kings_gorge v1.0.0 loaded (game {}.{}.{}, host ABI {})",
+            v.major,
+            v.minor,
+            v.patch,
+            host.abi_level()
+        ),
+    );
+
+    let mut m = StableMod::new("kings_gorge");
+    m.set_map_customizer(KingsGorgeMapCustomizer);
+    m.set_match_hook(KingsGorgeMatchHook::default());
+    m.add_player_input_ai(KingsGorgePlayerAi::default());
+    m.set_extension(KingsGorgeClientExt::default());
+    m
+}
+
+declare_stable_mod!(init);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{KingsGorgeConfig, PacePreset, SummonerSpell};
+
+    #[test]
+    fn config_json_roundtrip_preserves_all_fields() {
+        let mut cfg = KingsGorgeConfig::default();
+        cfg.rules.pace = PacePreset::FastHalf;
+        cfg.rules.red_blue_buff = false;
+        cfg.summoner.auto_assign = false;
+        cfg.summoner.lane_spells[0] = SummonerSpell::Execute;
+        cfg.summoner.lane_spells[4] = SummonerSpell::Disrupt;
+        cfg.tuning.blue_cdr_pct = 25;
+        cfg.tuning.red_burn_dmg = 80;
+        cfg.tuning.red_slow_pct = 24;
+        cfg.tuning.buff_duration_sec = 80;
+
+        let encoded = cfg.to_json();
+        let decoded = KingsGorgeConfig::from_json(&encoded);
+        assert_eq!(cfg, decoded);
+    }
+
+    #[test]
+    fn pace_scaling_matches_standard_and_fast_presets() {
+        let mut cfg = KingsGorgeConfig::default();
+        assert_eq!(cfg.sec_to_ticks(240), 14_400);  // 4:00
+        assert_eq!(cfg.sec_to_ticks(600), 36_000);  // 10:00
+        assert_eq!(cfg.sec_to_ticks(1200), 72_000); // 20:00
+
+        cfg.rules.pace = PacePreset::FastHalf;
+        assert_eq!(cfg.sec_to_ticks(240), 7_200);   // 2:00
+        assert_eq!(cfg.sec_to_ticks(600), 18_000);  // 5:00
+        assert_eq!(cfg.sec_to_ticks(1200), 36_000); // 10:00
+    }
+
+    #[test]
+    fn baked_path_navigates_cleanly_without_hitting_walls() {
+        let (mut cx, mut cy) = map_data::NEXUS_BLUE;
+        let (tx, ty) = map_data::NEXUS_RED;
+        assert!(!map_data::is_wall_world(cx, cy));
+        assert!(!map_data::is_wall_world(tx, ty));
+
+        let mut steps = 0;
+        while (cx / map_data::TILE_WORLD, cy / map_data::TILE_WORLD)
+            != (tx / map_data::TILE_WORLD, ty / map_data::TILE_WORLD)
+        {
+            let (nx, ny) = map_data::next_waypoint(cx, cy, tx, ty);
+            assert!(!map_data::is_wall_world(nx, ny), "Stepped into wall at ({nx},{ny})");
+            cx = nx;
+            cy = ny;
+            steps += 1;
+            assert!(steps < 64, "Pathing loop detected");
+        }
+        assert!(steps >= 20 && steps <= 40);
+    }
+
+    #[test]
+    fn nearest_walkable_escapes_every_wall_tile() {
+        for gx in 0..30u64 {
+            for gy in 0..30u64 {
+                let wx = gx * map_data::TILE_WORLD + 16_000;
+                let wy = gy * map_data::TILE_WORLD + 16_000;
+                let (nx, ny) = map_data::nearest_walkable(wx, wy);
+                assert!(!map_data::is_wall_world(nx, ny));
+            }
+        }
+    }
+
+    #[test]
+    fn key_objectives_and_buffs_are_on_walkable_tiles() {
+        let pts = [
+            map_data::NEXUS_BLUE, map_data::NEXUS_RED,
+            map_data::FOUNTAIN_BLUE, map_data::FOUNTAIN_RED,
+            map_data::MID_HG_BLUE, map_data::MID_HG_RED,
+            map_data::RED_BUFF_BLUE, map_data::RED_BUFF_RED,
+            map_data::BLUE_BUFF_BLUE, map_data::BLUE_BUFF_RED,
+            map_data::WOLF_BLUE, map_data::WOLF_RED,
+            map_data::BOAR_BLUE, map_data::BOAR_RED,
+            map_data::OVERLORD_POS, map_data::TYRANT_POS,
+            map_data::PRIMAL_PORTAL_POS, map_data::SPACE_SPIRIT_POS, map_data::RED_FALCON_POS,
+        ];
+        for (x, y) in pts {
+            assert!(!map_data::is_wall_world(x, y), "Objective ({x},{y}) inside wall!");
+        }
+    }
+
+    #[test]
+    fn blue_red_objectives_have_exact_180_degree_symmetry() {
+        let pairs = [
+            (map_data::NEXUS_BLUE, map_data::NEXUS_RED),
+            (map_data::FOUNTAIN_BLUE, map_data::FOUNTAIN_RED),
+            (map_data::MID_HG_BLUE, map_data::MID_HG_RED),
+            (map_data::RED_BUFF_BLUE, map_data::RED_BUFF_RED),
+            (map_data::BLUE_BUFF_BLUE, map_data::BLUE_BUFF_RED),
+            (map_data::WOLF_BLUE, map_data::WOLF_RED),
+            (map_data::BOAR_BLUE, map_data::BOAR_RED),
+            (map_data::OVERLORD_POS, map_data::TYRANT_POS),
+            (map_data::SPACE_SPIRIT_POS, map_data::RED_FALCON_POS),
+        ];
+        for ((bx, by), (rx, ry)) in pairs {
+            assert_eq!(bx + rx, map_data::WORLD_SIZE, "X symmetry mismatch: {bx} + {rx}");
+            assert_eq!(by + ry, map_data::WORLD_SIZE, "Y symmetry mismatch: {by} + {ry}");
+        }
+    }
+
+    #[test]
+    fn summoner_spell_cycle_and_lane_auto_assign() {
+        use mod_api_stable::{LaneV1, StatV1};
+        let mut s = SummonerSpell::Flash;
+        for _ in 0..10 {
+            assert!(s.cooldown_sec() >= 30);
+            s = s.next();
+        }
+        assert_eq!(s, SummonerSpell::Flash);
+
+        let st = StatV1 { attack: 70, magic_power: 60, defence: 40, move_speed: 920, ..Default::default() };
+        assert_eq!(summoner::auto_assign_spell(Some(LaneV1::Jungle), &st, 1), SummonerSpell::Smite);
+        assert_eq!(summoner::auto_assign_spell(Some(LaneV1::Support), &st, 0), SummonerSpell::Heal);
+        assert_eq!(summoner::auto_assign_spell(Some(LaneV1::Support), &st, 2), SummonerSpell::Disrupt);
+
+        let mut cfg = KingsGorgeConfig::default();
+        cfg.summoner.auto_assign = false;
+        cfg.summoner.lane_spells[2] = SummonerSpell::Purify;
+        assert_eq!(summoner::resolve_lane_spell(&cfg, Some(LaneV1::Mid), &st, 2), SummonerSpell::Purify);
+    }
+
+    #[test]
+    fn sfx_and_banner_queues_enforce_bounded_memory() {
+        for _ in 0..20 {
+            state::push_sfx("kg_buff_get");
+            state::push_banner(state::BannerEvent {
+                title: "t".to_string(),
+                subtitle: "s".to_string(),
+                accent_rgba: 0xFFFFFFFF,
+                sfx_key: "kg_tyrant",
+                voice_key: "tyrant_kill",
+            });
+        }
+        let b = state::bus().lock().unwrap();
+        assert!(b.pending_sfx.len() <= 8);
+        assert!(b.banners.len() <= 12);
+    }
+
+    #[test]
+    fn timed_buff_encodes_name_and_duration_correctly() {
+        let b = summoner::make_timed_buff("kg_blue_buff", 4200);
+        assert_eq!(b.name_len, "kg_blue_buff".len());
+        assert_eq!(&b.name_buf[..b.name_len], b"kg_blue_buff");
+        assert_eq!(b.duration_tick, 4200);
+    }
+}

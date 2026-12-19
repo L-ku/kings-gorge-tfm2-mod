@@ -1,0 +1,15 @@
+{
+  "name": "王者荣耀 · 王者峡谷 / Honor of Kings: King's Gorge",
+  "author": "L-ku",
+  "version": "1.0.0",
+  "mod_type": "native",
+  "contains_code": true,
+  "last_updated": "2026-12-19",
+  "description": "全新原生架构、零卡顿、高还原度的《王者荣耀·王者峡谷》5v5 地图与完整规则大修 Mod（适配 Teamfight Manager 2 0.8.0+，100% 官方 Stable ABI，零内存 Hook，原生 1× 像素画全套美术资源，总显存占用 < 50 MiB）。\n\n【核心特色】\n• 真实王者峡谷 30×30 地形：严格对照 KPL 官方视角与 180° 中心对称重建对抗路/中路/发育路、红蓝野区、三段河道草丛、龙坑与高地阶台；离线完整重烘培寻路流场与视野遮挡表，AI 丝滑绕墙不卡墙。\n• 完整红蓝 Buff 与 6 野怪/侧：蔚蓝石像（20% 冷却缩减+持续回复/双攻）、猩红石像（普攻减速+真实伤害灼烧）、魔种蜥蜴、魔种狼、魔种野猪、魔种烈雉；击杀转移红蓝 Buff、脚底蓝内红外双环视觉光效、10 分钟后可配置让蓝让红给中/射。\n• 完整 9 座防御塔与水晶机制：每侧上/中/下外塔、二塔、高地塔（含中路高地第 9 塔）+ 独立水晶；0-4 分钟塔保减伤、无兵线偷塔减伤、一塔塔后 1:00 血包（60s 刷新）、三高地健在水晶减伤与脱战回血。\n• 经典河道与史诗野怪：0:30 发育路红隼（击退+团队经济）、1:00 对抗路空间之灵解锁原初法阵（3 秒引导传送，10:00 关闭）、边路二塔破后视野之灵巡逻；4:00 暴君/主宰 → 10:00 暗影暴君/暗影主宰（原初羁绊）→ 20:00 风暴龙王（天雷+重伤+90s 风暴觉醒护盾与三路风暴先锋）；4:00 弩车 / 10:00 炮车 / 破高地超级兵。\n• 10 大经典召唤师技能：闪现、惩击（含寒冰惩击）、终结、净化、治疗术、弱化、狂暴、疾跑、干扰、晕眩；支持分路智能自动配装或手动指定。\n• 无缝融入原版战术面板：直接在战前战术界面顶部接入「峡谷运营」「召唤师技能」「峡谷规则」「数值微调」4 个原生风格页签；支持标准节奏（4/10/20 分钟）与 0.5× 快速体验模式（2/5/10 分钟）。\n• 强力 AI 参战保障：原生野怪与双龙由重烘培寻路原生驱动，新增单位（中路高地、野狼、野猪、空间之灵、红隼、血包、原初法阵）均由定制 AI 主动清野、推塔、吃血包与传送。\n• 100% 原创无版权风险：全套美术与音效均为原创绘制/合成，支持在 mods/kings_gorge/custom_voices/ 自行放入自定义播报语音（不打包任何第三方版权音频）。完全兼容 KPL 赛制、数据包与元歌等 Mod。\n\nA ground-up, zero-lag, authentic Honor of Kings (King's Gorge) 5v5 map & rules overhaul for Teamfight Manager 2 (0.8.0+), built strictly on official Stable ABI with native 1x pixel art (<50 MiB VRAM) and zero memory hooks.\n\nHighlights: 180-degree symmetric 30x30 King's Gorge terrain with offline re-baked LOS & pathfinding; full Red & Blue Buffs (CDR/sustain, true-damage burn + slow, kill-transfer, foot aura rings, 10m+ handoff); 9 towers/side + standalone Crystal with early protection, backdoor guard, T1 heal packs & regen; 6 jungle camps/side; 0:30 Red Falcon, 1:00 Space Spirit & Primal Portal, T2 Vision Spirits; 4m Tyrant/Overlord -> 10m Shadow evolution + Primal Bond -> 20m Storm Dragon; 10 Summoner Spells; 4 native Strategy screen tabs (Macro Tactics, Summoner Spells, Rules & 0.5x Fast Pace, Stat Tuning); guaranteed AI engagement on all native & custom objectives; 100% original art/SFX with optional drop-in custom_voices/ folder.",
+  "dependencies": [
+    {
+      "mod_id": "base",
+      "version": ">=0.8.0"
+    }
+  ]
+}

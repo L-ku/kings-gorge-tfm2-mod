@@ -1,0 +1,274 @@
+{
+  "ko": {
+    "kg": {
+      "tab_tactics": "협곡 운영",
+      "tab_summoner": "소환사 주문",
+      "tab_rules": "협곡 규칙",
+      "tab_tuning": "수치 미세조정"
+    },
+    "team": {
+      "early_serpen": {
+        "name": "초반 폭군 시도"
+      },
+      "morgard_use": {
+        "name": "주재자 버프 활용"
+      }
+    }
+  },
+  "en": {
+    "kg": {
+      "tab_tactics": "Gorge Tactics",
+      "tab_summoner": "Summoner",
+      "tab_rules": "Gorge Rules",
+      "tab_tuning": "Stat Tuning"
+    },
+    "team": {
+      "early_serpen": {
+        "name": "Early Tyrant Attempt"
+      },
+      "morgard_use": {
+        "name": "Overlord Buff Usage"
+      }
+    }
+  },
+  "ja": {
+    "kg": {
+      "tab_tactics": "峡谷マクロ",
+      "tab_summoner": "召喚スキル",
+      "tab_rules": "峡谷ルール",
+      "tab_tuning": "数値調整"
+    },
+    "team": {
+      "early_serpen": {
+        "name": "序盤タイラント挑戦"
+      },
+      "morgard_use": {
+        "name": "オーバーロード活用"
+      }
+    }
+  },
+  "de": {
+    "kg": {
+      "tab_tactics": "Gorge Tactics",
+      "tab_summoner": "Summoner",
+      "tab_rules": "Gorge Rules",
+      "tab_tuning": "Stat Tuning"
+    },
+    "team": {
+      "early_serpen": {
+        "name": "Early Tyrant Attempt"
+      },
+      "morgard_use": {
+        "name": "Overlord Buff Usage"
+      }
+    }
+  },
+  "vi": {
+    "kg": {
+      "tab_tactics": "Gorge Tactics",
+      "tab_summoner": "Summoner",
+      "tab_rules": "Gorge Rules",
+      "tab_tuning": "Stat Tuning"
+    },
+    "team": {
+      "early_serpen": {
+        "name": "Early Tyrant Attempt"
+      },
+      "morgard_use": {
+        "name": "Overlord Buff Usage"
+      }
+    }
+  },
+  "pt-BR": {
+    "kg": {
+      "tab_tactics": "Gorge Tactics",
+      "tab_summoner": "Summoner",
+      "tab_rules": "Gorge Rules",
+      "tab_tuning": "Stat Tuning"
+    },
+    "team": {
+      "early_serpen": {
+        "name": "Early Tyrant Attempt"
+      },
+      "morgard_use": {
+        "name": "Overlord Buff Usage"
+      }
+    }
+  },
+  "tr": {
+    "kg": {
+      "tab_tactics": "Gorge Tactics",
+      "tab_summoner": "Summoner",
+      "tab_rules": "Gorge Rules",
+      "tab_tuning": "Stat Tuning"
+    },
+    "team": {
+      "early_serpen": {
+        "name": "Early Tyrant Attempt"
+      },
+      "morgard_use": {
+        "name": "Overlord Buff Usage"
+      }
+    }
+  },
+  "nl": {
+    "kg": {
+      "tab_tactics": "Gorge Tactics",
+      "tab_summoner": "Summoner",
+      "tab_rules": "Gorge Rules",
+      "tab_tuning": "Stat Tuning"
+    },
+    "team": {
+      "early_serpen": {
+        "name": "Early Tyrant Attempt"
+      },
+      "morgard_use": {
+        "name": "Overlord Buff Usage"
+      }
+    }
+  },
+  "ru": {
+    "kg": {
+      "tab_tactics": "Gorge Tactics",
+      "tab_summoner": "Summoner",
+      "tab_rules": "Gorge Rules",
+      "tab_tuning": "Stat Tuning"
+    },
+    "team": {
+      "early_serpen": {
+        "name": "Early Tyrant Attempt"
+      },
+      "morgard_use": {
+        "name": "Overlord Buff Usage"
+      }
+    }
+  },
+  "es-ES": {
+    "kg": {
+      "tab_tactics": "Gorge Tactics",
+      "tab_summoner": "Summoner",
+      "tab_rules": "Gorge Rules",
+      "tab_tuning": "Stat Tuning"
+    },
+    "team": {
+      "early_serpen": {
+        "name": "Early Tyrant Attempt"
+      },
+      "morgard_use": {
+        "name": "Overlord Buff Usage"
+      }
+    }
+  },
+  "fr": {
+    "kg": {
+      "tab_tactics": "Gorge Tactics",
+      "tab_summoner": "Summoner",
+      "tab_rules": "Gorge Rules",
+      "tab_tuning": "Stat Tuning"
+    },
+    "team": {
+      "early_serpen": {
+        "name": "Early Tyrant Attempt"
+      },
+      "morgard_use": {
+        "name": "Overlord Buff Usage"
+      }
+    }
+  },
+  "it": {
+    "kg": {
+      "tab_tactics": "Gorge Tactics",
+      "tab_summoner": "Summoner",
+      "tab_rules": "Gorge Rules",
+      "tab_tuning": "Stat Tuning"
+    },
+    "team": {
+      "early_serpen": {
+        "name": "Early Tyrant Attempt"
+      },
+      "morgard_use": {
+        "name": "Overlord Buff Usage"
+      }
+    }
+  },
+  "zh-hans": {
+    "kg": {
+      "tab_tactics": "峡谷运营",
+      "tab_summoner": "召唤师技能",
+      "tab_rules": "峡谷规则",
+      "tab_tuning": "数值微调"
+    },
+    "team": {
+      "early_serpen": {
+        "name": "前期暴君尝试"
+      },
+      "morgard_use": {
+        "name": "主宰/龙王增益利用"
+      }
+    }
+  },
+  "zh-hant": {
+    "kg": {
+      "tab_tactics": "峽谷營運",
+      "tab_summoner": "召喚師技能",
+      "tab_rules": "峽谷規則",
+      "tab_tuning": "數值微調"
+    },
+    "team": {
+      "early_serpen": {
+        "name": "前期暴君嘗試"
+      },
+      "morgard_use": {
+        "name": "主宰/龍王增益利用"
+      }
+    }
+  },
+  "pl": {
+    "kg": {
+      "tab_tactics": "Gorge Tactics",
+      "tab_summoner": "Summoner",
+      "tab_rules": "Gorge Rules",
+      "tab_tuning": "Stat Tuning"
+    },
+    "team": {
+      "early_serpen": {
+        "name": "Early Tyrant Attempt"
+      },
+      "morgard_use": {
+        "name": "Overlord Buff Usage"
+      }
+    }
+  },
+  "th": {
+    "kg": {
+      "tab_tactics": "Gorge Tactics",
+      "tab_summoner": "Summoner",
+      "tab_rules": "Gorge Rules",
+      "tab_tuning": "Stat Tuning"
+    },
+    "team": {
+      "early_serpen": {
+        "name": "Early Tyrant Attempt"
+      },
+      "morgard_use": {
+        "name": "Overlord Buff Usage"
+      }
+    }
+  },
+  "haw": {
+    "kg": {
+      "tab_tactics": "Gorge Tactics",
+      "tab_summoner": "Summoner",
+      "tab_rules": "Gorge Rules",
+      "tab_tuning": "Stat Tuning"
+    },
+    "team": {
+      "early_serpen": {
+        "name": "Early Tyrant Attempt"
+      },
+      "morgard_use": {
+        "name": "Overlord Buff Usage"
+      }
+    }
+  }
+}
