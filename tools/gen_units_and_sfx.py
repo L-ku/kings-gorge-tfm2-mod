@@ -28,26 +28,60 @@ from PIL import Image, ImageDraw, ImageFilter
 def pack_fanim(
     anims: Dict[str, List[Tuple[float, Image.Image]]]
 ) -> Tuple[Image.Image, dict]:
-    """Pack per-frame variable-size sequences horizontally with 1px spacing into #sheet + #anim."""
-    total_w = 0
-    max_h = 1
-    for _tag, frame_specs in anims.items():
-        for _dur, fr in frame_specs:
-            total_w += fr.width + 1
-            max_h = max(max_h, fr.height)
-    sheet = Image.new("RGBA", (max(1, total_w), max_h), (0, 0, 0, 0))
-    fanim_anims = {}
-    x = 0
+    """2D shelf-pack variable-size animation frames tightly to minimize RGBA VRAM (< 50 MiB)."""
+    items: List[Tuple[str, int, float, Image.Image]] = []
     for tag, frame_specs in anims.items():
-        f_list = []
-        for dur, fr in frame_specs:
-            sheet.paste(fr, (x, 0))
-            f_list.append({
-                "duration": round(dur, 4),
-                "data": {"x": float(x), "y": 0.0, "w": float(fr.width), "h": float(fr.height)},
-            })
-            x += fr.width + 1
-        fanim_anims[tag] = {"frames": f_list}
+        for idx, (dur, fr) in enumerate(frame_specs):
+            items.append((tag, idx, dur, fr))
+
+    if not items:
+        return Image.new("RGBA", (1, 1), (0, 0, 0, 0)), {"anims": {}}
+
+    # Sort descending by height then width for optimal shelf utilization
+    order = sorted(range(len(items)), key=lambda i: (-items[i][3].height, -items[i][3].width))
+    max_fw = max(items[i][3].width + 1 for i in order)
+    total_area = sum((items[i][3].width + 1) * (items[i][3].height + 1) for i in order)
+    sum_w = sum(items[i][3].width + 1 for i in order)
+
+    def try_pack(limit_w: int):
+        x, y, row_h, used_w = 0, 0, 0, 0
+        pos: Dict[int, Tuple[int, int]] = {}
+        for idx in order:
+            fw, fh = items[idx][3].width + 1, items[idx][3].height + 1
+            if x > 0 and x + fw > limit_w:
+                y += row_h
+                x = 0
+                row_h = 0
+            pos[idx] = (x, y)
+            x += fw
+            used_w = max(used_w, x)
+            row_h = max(row_h, fh)
+        total_h = max(1, y + row_h)
+        return max(1, used_w), total_h, pos
+
+    # Evaluate candidate widths and pick minimum W * H bounding atlas
+    sqrt_a = int(math.sqrt(total_area))
+    cands = sorted(set(
+        [max_fw, sum_w]
+        + [max(max_fw, int(sqrt_a * mult)) for mult in (0.75, 0.9, 1.0, 1.15, 1.3, 1.5, 1.8, 2.2, 2.8)]
+    ))
+    best = None
+    for cw in cands:
+        w, h, pos = try_pack(cw)
+        if best is None or (w * h) < (best[0] * best[1]):
+            best = (w, h, pos)
+
+    assert best is not None
+    atlas_w, atlas_h, positions = best
+    sheet = Image.new("RGBA", (atlas_w, atlas_h), (0, 0, 0, 0))
+    fanim_anims: Dict[str, dict] = {tag: {"frames": [None] * len(frame_specs)} for tag, frame_specs in anims.items()}
+    for i, (tag, idx, dur, fr) in enumerate(items):
+        px, py = positions[i]
+        sheet.paste(fr, (px, py))
+        fanim_anims[tag]["frames"][idx] = {
+            "duration": round(dur, 4),
+            "data": {"x": float(px), "y": float(py), "w": float(fr.width), "h": float(fr.height)},
+        }
     return sheet, {"anims": fanim_anims}
 
 
@@ -785,22 +819,22 @@ def draw_tyrant_thunderclap_frame(
             c_bolt = (78, 224, 255, alpha_o) if k % 2 == 0 else (255, 206, 84, alpha_o)
             draw_jagged_lightning(d, x0, y0, x1, y1, c_bolt, (245, 254, 255, alpha_o), segments=6, jitter=8.0, seed=k * 7 + idx, width=2)
 
-    # 2. Composite articulated roaring Tyrant / Shadow Tyrant in the center (same native ~57x71 scale!)
+    # 2. Composite articulated roaring Tyrant / Shadow Tyrant in the center (EPIC 86x90 dragon scale!)
     src_m = tyrant_m if idx == 0 else shadow_tyrant_m
     pose = deform_articulated(src_m, "quadruped", idx / 5.0, "attack", idx, 5, dir_sign=1)
-    sp = crisp_downscale(pose, 56, 70, alpha_thresh=92)
+    sp = crisp_downscale(pose, min(w - 4, 86), min(h - 4, 90), alpha_thresh=92)
     if idx in (1, 2):
         sp = tint_brighten(sp, brightness=1.18, glow_rgb=(112, 232, 255), glow_amt=0.22)
     px = cx - sp.width // 2
     py = cy - sp.height // 2
-    draw_soft_shadow(im, cx, py + sp.height - 2, sp.width // 3, 4, alpha=110)
+    draw_soft_shadow(im, cx, py + sp.height - 2, sp.width // 3, 5, alpha=110)
     im.alpha_composite(sp, (px, py))
 
     # 3. Frame 1: electric gathering burst before the huge ring unleashes!
     if idx == 1:
         d2 = ImageDraw.Draw(im)
-        d2.ellipse([cx - 32, cy - 24, cx + 32, cy + 24], outline=(92, 228, 255, 220), width=3)
-        draw_spark_burst(d2, cx, cy, 34, (255, 206, 84, 230), (242, 254, 255, 255), count=8, phase=0.2)
+        d2.ellipse([cx - 44, cy - 34, cx + 44, cy + 34], outline=(92, 228, 255, 220), width=3)
+        draw_spark_burst(d2, cx, cy, 46, (255, 206, 84, 230), (242, 254, 255, 255), count=8, phase=0.2)
 
     return im
 
@@ -1081,145 +1115,142 @@ def render_unit_frame(
                 d2.ellipse([mx - 3, my - 4, mx + 3, my + 2], fill=(210, 214, 224, 110))
 
         elif vfx_style == "magma_slam":
-            # RED BUFF (rhino 57x45 -> 71x45): HUGE FIERY MOLTEN GROUND SLAM & LAVA SHOCKWAVE!
+            # RED BUFF (rhino 76x78 -> 98x80): HUGE FIERY MOLTEN GROUND SLAM & LAVA SHOCKWAVE!
             if idx in (0, 1):
-                # Blazing magma charge halo around raised molten club
-                gx, gy = px + sp.width // 2 + 4, max(4, py + 8)
-                d2.ellipse([gx - 7, gy - 7, gx + 7, gy + 7], outline=(255, 168, 48, 220), width=2)
-                draw_spark_burst(d2, gx, gy, 9, (255, 96, 36, 230), (255, 240, 152, 255), count=6, phase=idx * 0.5)
+                gx, gy = px + sp.width // 2 + 6, max(6, py + 12)
+                d2.ellipse([gx - 11, gy - 11, gx + 11, gy + 11], outline=(255, 168, 48, 225), width=2)
+                draw_spark_burst(d2, gx, gy, 14, (255, 96, 36, 235), (255, 240, 152, 255), count=8, phase=idx * 0.5)
             elif idx == 2:
-                # Frame 2: Peak fiery crescent club smash + bright molten impact core!
-                impact_x = min(w - 11, px + sp.width - 2)
-                impact_y = min(h - 7, py + sp.height - 8)
+                impact_x = min(w - 16, px + sp.width - 2)
+                impact_y = min(h - 10, py + sp.height - 10)
                 draw_crescent_slash(
-                    im, px + sp.width // 2 + 8, mid_y, 22, 18,
+                    im, px + sp.width // 2 + 12, mid_y, 32, 28,
                     outer_col=(255, 86, 28, 250), core_col=(255, 244, 148, 255),
-                    dir_sign=1, thickness=4, sweep_deg=(-80, 65),
+                    dir_sign=1, thickness=5, sweep_deg=(-80, 68),
                 )
                 d2 = ImageDraw.Draw(im)
-                d2.ellipse([impact_x - 10, impact_y - 5, impact_x + 10, impact_y + 5], fill=(255, 232, 128, 200), outline=(255, 96, 32, 245), width=2)
-                draw_spark_burst(d2, impact_x, impact_y - 2, 12, (255, 96, 34, 245), (255, 248, 186, 255), count=8, phase=0.2)
+                d2.ellipse([impact_x - 15, impact_y - 7, impact_x + 15, impact_y + 7], fill=(255, 232, 128, 200), outline=(255, 96, 32, 245), width=2)
+                draw_spark_burst(d2, impact_x, impact_y - 3, 18, (255, 96, 34, 245), (255, 248, 186, 255), count=10, phase=0.2)
             elif idx == 3:
-                # Frame 3: Expanding cracked magma shockwave ring + soaring embers!
-                impact_x = min(w - 13, px + sp.width - 2)
-                impact_y = min(h - 7, py + sp.height - 8)
+                impact_x = min(w - 18, px + sp.width - 2)
+                impact_y = min(h - 10, py + sp.height - 10)
                 draw_crescent_slash(
-                    im, px + sp.width // 2 + 10, mid_y + 2, 23, 16,
-                    outer_col=(255, 108, 36, 180), core_col=(255, 224, 118, 210),
-                    dir_sign=1, thickness=2, sweep_deg=(-20, 85),
+                    im, px + sp.width // 2 + 14, mid_y + 3, 34, 24,
+                    outer_col=(255, 108, 36, 190), core_col=(255, 224, 118, 220),
+                    dir_sign=1, thickness=3, sweep_deg=(-20, 85),
                 )
                 d2 = ImageDraw.Draw(im)
-                d2.ellipse([impact_x - 15, impact_y - 6, impact_x + 15, impact_y + 6], outline=(255, 148, 42, 230), width=2)
-                draw_spark_burst(d2, impact_x, impact_y - 4, 16, (255, 118, 36, 225), (255, 244, 168, 255), count=10, phase=0.7)
+                d2.ellipse([impact_x - 21, impact_y - 8, impact_x + 21, impact_y + 8], outline=(255, 148, 42, 235), width=3)
+                draw_spark_burst(d2, impact_x, impact_y - 5, 22, (255, 118, 36, 230), (255, 244, 168, 255), count=12, phase=0.7)
             else:
-                draw_spark_burst(d2, w - 14, h - 12, 12, (255, 118, 42, 185), (255, 232, 134, 210), count=6, phase=0.8)
+                draw_spark_burst(d2, w - 18, h - 16, 16, (255, 118, 42, 190), (255, 232, 134, 215), count=8, phase=0.8)
 
         elif vfx_style == "frost_claw":
-            # BLUE BUFF (mushroom 45x43 -> 47x45): SWEEPING AZURE FROST-CLAW CRESCENT & ICE SHARDS!
+            # BLUE BUFF (mushroom 72x74 -> 90x76): SWEEPING AZURE FROST-CLAW CRESCENT & ICE SHARDS!
             if idx in (0, 1):
                 gx, gy = px + sp.width // 2, py + sp.height // 2
-                d2.ellipse([gx - 10, gy - 10, gx + 10, gy + 10], outline=(82, 224, 255, 215), width=2)
+                d2.ellipse([gx - 16, gy - 16, gx + 16, gy + 16], outline=(82, 224, 255, 220), width=2)
             elif idx == 2:
                 draw_crescent_slash(
-                    im, px + sp.width // 2 + 4, mid_y, 17, 17,
+                    im, px + sp.width // 2 + 8, mid_y, 28, 28,
                     outer_col=(52, 198, 255, 250), core_col=(236, 254, 255, 255),
-                    dir_sign=1, thickness=3, sweep_deg=(-85, 45),
+                    dir_sign=1, thickness=4, sweep_deg=(-85, 50),
                 )
                 draw_crescent_slash(
-                    im, px + sp.width // 2 + 1, mid_y, 13, 13,
-                    outer_col=(118, 232, 255, 225), core_col=(246, 254, 255, 255),
-                    dir_sign=1, thickness=2, sweep_deg=(-65, 35),
+                    im, px + sp.width // 2 + 3, mid_y, 22, 22,
+                    outer_col=(118, 232, 255, 230), core_col=(246, 254, 255, 255),
+                    dir_sign=1, thickness=3, sweep_deg=(-65, 40),
                 )
             elif idx == 3:
                 draw_crescent_slash(
-                    im, px + sp.width // 2 + 5, mid_y + 1, 18, 16,
-                    outer_col=(62, 206, 255, 195), core_col=(224, 252, 255, 230),
-                    dir_sign=1, thickness=2, sweep_deg=(-15, 85),
+                    im, px + sp.width // 2 + 9, mid_y + 2, 30, 26,
+                    outer_col=(62, 206, 255, 205), core_col=(224, 252, 255, 235),
+                    dir_sign=1, thickness=3, sweep_deg=(-15, 85),
                 )
                 d2 = ImageDraw.Draw(im)
-                draw_spark_burst(d2, min(w - 5, px + sp.width), mid_y + 1, 11, (74, 214, 255, 235), (240, 254, 255, 255), count=8, phase=0.5)
+                draw_spark_burst(d2, min(w - 8, px + sp.width), mid_y + 2, 16, (74, 214, 255, 240), (240, 254, 255, 255), count=10, phase=0.5)
             else:
-                draw_spark_burst(d2, w - 8, mid_y, 8, (92, 222, 255, 175), (236, 254, 255, 210), count=5, phase=0.6)
+                draw_spark_burst(d2, w - 12, mid_y, 13, (92, 222, 255, 180), (236, 254, 255, 215), count=6, phase=0.6)
 
         elif vfx_style == "jade_bite":
-            # LIZARD (stump): snapping turquoise-jade bite slash + venom droplets!
+            # LIZARD (stump 58x50 -> 68x52): snapping turquoise-jade bite slash + venom droplets!
             if is_strike:
                 draw_crescent_slash(
-                    im, px + sp.width // 2 + 4, mid_y, 13, 12,
-                    outer_col=(52, 212, 174, 240), core_col=(228, 255, 216, 255),
-                    dir_sign=1, thickness=3, sweep_deg=(-65, 65),
+                    im, px + sp.width // 2 + 6, mid_y, 22, 18,
+                    outer_col=(52, 212, 174, 245), core_col=(228, 255, 216, 255),
+                    dir_sign=1, thickness=4, sweep_deg=(-68, 68),
                 )
                 d2 = ImageDraw.Draw(im)
-                draw_spark_burst(d2, min(w - 4, px + sp.width), mid_y, 7, (76, 232, 186, 225), (242, 255, 184, 255), count=5, phase=0.4)
+                draw_spark_burst(d2, min(w - 6, px + sp.width), mid_y, 12, (76, 232, 186, 230), (242, 255, 184, 255), count=7, phase=0.4)
 
         elif vfx_style == "flame_feather":
-            # FIREBIRD (bee) & RED FALCON: blazing crimson-gold flame-feather burst!
+            # FIREBIRD (bee 50x52 -> 62x58) & RED FALCON (60x54): blazing crimson-gold flame-feather burst!
             if is_strike:
                 draw_crescent_slash(
-                    im, px + sp.width // 2 + 3, mid_y, min(w // 2 - 1, 14), min(h // 2 - 1, 14),
-                    outer_col=(255, 96, 36, 240), core_col=(255, 242, 148, 255),
-                    dir_sign=1, thickness=3, sweep_deg=(-70, 75),
+                    im, px + sp.width // 2 + 6, mid_y, min(w // 2 - 2, 24), min(h // 2 - 2, 24),
+                    outer_col=(255, 96, 36, 245), core_col=(255, 242, 148, 255),
+                    dir_sign=1, thickness=4, sweep_deg=(-72, 76),
                 )
                 d2 = ImageDraw.Draw(im)
-                draw_spark_burst(d2, min(w - 4, px + sp.width - 1), mid_y, 9, (255, 136, 44, 235), (255, 248, 186, 255), count=7, phase=idx * 0.5)
+                draw_spark_burst(d2, min(w - 6, px + sp.width - 1), mid_y, 14, (255, 136, 44, 240), (255, 248, 186, 255), count=8, phase=idx * 0.5)
 
         elif vfx_style == "violet_claw":
-            # CHEETAH-WOLF: progressive sweeping triple electric-violet claw slash!
+            # CHEETAH-WOLF (58x52 -> 70x54): progressive sweeping triple electric-violet claw slash!
             if idx == 1:
-                draw_crescent_slash(im, px + sp.width // 2 + 4, mid_y - 3, 14, 11, (168, 72, 255, 235), (244, 212, 255, 255), dir_sign=1, thickness=2, sweep_deg=(-75, 10))
+                draw_crescent_slash(im, px + sp.width // 2 + 6, mid_y - 4, 22, 17, (168, 72, 255, 240), (244, 212, 255, 255), dir_sign=1, thickness=3, sweep_deg=(-75, 10))
             elif idx == 2:
-                for off_y in (-4, 0, 4):
-                    draw_crescent_slash(im, px + sp.width // 2 + 5, mid_y + off_y, 16, 12, (168, 72, 255, 245), (248, 224, 255, 255), dir_sign=1, thickness=2, sweep_deg=(-55, 65))
+                for off_y in (-6, 0, 6):
+                    draw_crescent_slash(im, px + sp.width // 2 + 7, mid_y + off_y, 24, 18, (168, 72, 255, 250), (248, 224, 255, 255), dir_sign=1, thickness=3, sweep_deg=(-55, 65))
                 d2 = ImageDraw.Draw(im)
-                draw_jagged_lightning(d2, px + sp.width // 2, mid_y - 4, w - 3, mid_y + 4, (186, 98, 255, 240), (248, 236, 255, 255), segments=4, jitter=3.5, seed=idx)
+                draw_jagged_lightning(d2, px + sp.width // 2, mid_y - 6, w - 4, mid_y + 6, (186, 98, 255, 245), (248, 236, 255, 255), segments=5, jitter=4.5, seed=idx)
             elif idx == 3:
-                draw_crescent_slash(im, px + sp.width // 2 + 6, mid_y + 3, 15, 10, (152, 68, 235, 175), (232, 192, 255, 210), dir_sign=1, thickness=1, sweep_deg=(-10, 75))
+                draw_crescent_slash(im, px + sp.width // 2 + 8, mid_y + 4, 23, 15, (152, 68, 235, 185), (232, 192, 255, 215), dir_sign=1, thickness=2, sweep_deg=(-10, 75))
                 d2 = ImageDraw.Draw(im)
-                draw_spark_burst(d2, w - 6, mid_y + 2, 8, (182, 92, 255, 200), (246, 226, 255, 240), count=6, phase=0.5)
+                draw_spark_burst(d2, w - 8, mid_y + 3, 12, (182, 92, 255, 210), (246, 226, 255, 245), count=7, phase=0.5)
 
         elif vfx_style == "tusk_gore":
-            # BOAR: fierce tusk uppercut shockwave + golden dust sparks!
+            # BOAR (56x48 -> 68x50): fierce tusk uppercut shockwave + golden dust sparks!
             if idx == 1:
-                draw_crescent_slash(im, px + sp.width // 2 + 4, mid_y + 3, 12, 10, (236, 182, 108, 220), (255, 248, 216, 255), dir_sign=1, thickness=2, sweep_deg=(0, 80))
+                draw_crescent_slash(im, px + sp.width // 2 + 6, mid_y + 4, 19, 15, (236, 182, 108, 225), (255, 248, 216, 255), dir_sign=1, thickness=3, sweep_deg=(0, 80))
             elif idx == 2:
-                draw_crescent_slash(im, px + sp.width // 2 + 5, mid_y, 15, 13, (236, 182, 108, 240), (255, 250, 224, 255), dir_sign=1, thickness=3, sweep_deg=(-65, 65))
+                draw_crescent_slash(im, px + sp.width // 2 + 8, mid_y, 23, 19, (236, 182, 108, 245), (255, 250, 224, 255), dir_sign=1, thickness=4, sweep_deg=(-65, 65))
                 d2 = ImageDraw.Draw(im)
-                draw_spark_burst(d2, min(w - 4, px + sp.width), mid_y, 9, (224, 178, 120, 230), (255, 250, 224, 255), count=6, phase=0.3)
+                draw_spark_burst(d2, min(w - 6, px + sp.width), mid_y, 13, (224, 178, 120, 235), (255, 250, 224, 255), count=8, phase=0.3)
             elif idx == 3:
                 d2 = ImageDraw.Draw(im)
-                draw_spark_burst(d2, min(w - 4, px + sp.width), mid_y - 2, 10, (214, 172, 120, 170), (255, 248, 214, 210), count=5, phase=0.8)
+                draw_spark_burst(d2, min(w - 6, px + sp.width), mid_y - 3, 14, (214, 172, 120, 175), (255, 248, 214, 215), count=6, phase=0.8)
 
         elif vfx_style == "aqua_wave":
-            # SPACE SPRITE: expanding luminous cyan water-ripple pulse!
+            # SPACE SPRITE (38x50 -> 48x54): expanding luminous cyan water-ripple pulse!
             if is_strike:
-                r = 9 + (idx - 1) * 4
+                r = 12 + (idx - 1) * 5
                 a = 240 - (idx - 1) * 45
                 d2.ellipse([w // 2 - r, mid_y - r // 2, w // 2 + r, mid_y + r // 2], outline=(98, 238, 255, a), width=2)
-                draw_spark_burst(d2, w // 2, mid_y, r + 2, (108, 236, 255, a), (240, 254, 255, 255), count=6, phase=idx * 0.5)
+                draw_spark_burst(d2, w // 2, mid_y, r + 3, (108, 236, 255, a), (240, 254, 255, 255), count=7, phase=idx * 0.5)
 
         elif vfx_style == "overlord_wave":
             # OVERLORD VANGUARD: progressive amethyst-gold abyssal energy cleave!
             if idx == 1:
-                draw_crescent_slash(im, px + sp.width // 2 + 3, mid_y - 2, min(w // 2 - 1, 14), min(h // 2 - 1, 14), (176, 78, 255, 230), (246, 218, 255, 255), dir_sign=1, thickness=2, sweep_deg=(-80, 15))
+                draw_crescent_slash(im, px + sp.width // 2 + 5, mid_y - 3, min(w // 2 - 2, 22), min(h // 2 - 2, 22), (176, 78, 255, 235), (246, 218, 255, 255), dir_sign=1, thickness=3, sweep_deg=(-80, 15))
             elif idx == 2:
-                draw_crescent_slash(im, px + sp.width // 2 + 4, mid_y, min(w // 2 - 1, 17), min(h // 2 - 1, 17), (176, 78, 255, 245), (252, 232, 255, 255), dir_sign=1, thickness=3, sweep_deg=(-70, 75))
+                draw_crescent_slash(im, px + sp.width // 2 + 6, mid_y, min(w // 2 - 2, 26), min(h // 2 - 2, 26), (176, 78, 255, 250), (252, 232, 255, 255), dir_sign=1, thickness=4, sweep_deg=(-70, 75))
                 d2 = ImageDraw.Draw(im)
-                draw_spark_burst(d2, min(w - 3, px + sp.width), mid_y, 9, (186, 98, 255, 235), (255, 238, 168, 255), count=6, phase=0.4)
+                draw_spark_burst(d2, min(w - 4, px + sp.width), mid_y, 13, (186, 98, 255, 240), (255, 238, 168, 255), count=8, phase=0.4)
             elif idx == 3:
-                draw_crescent_slash(im, px + sp.width // 2 + 5, mid_y + 3, min(w // 2 - 1, 16), min(h // 2 - 1, 14), (162, 72, 235, 175), (242, 214, 255, 210), dir_sign=1, thickness=2, sweep_deg=(-10, 80))
+                draw_crescent_slash(im, px + sp.width // 2 + 7, mid_y + 4, min(w // 2 - 2, 24), min(h // 2 - 2, 20), (162, 72, 235, 180), (242, 214, 255, 215), dir_sign=1, thickness=2, sweep_deg=(-10, 80))
 
         elif vfx_style == "storm_cleave":
             # STORM VANGUARD: progressive blazing golden-cyan storm lightning slash!
             if idx == 1:
-                draw_crescent_slash(im, px + sp.width // 2 + 3, mid_y - 3, min(w // 2 - 1, 16), min(h // 2 - 1, 16), (82, 224, 255, 235), (255, 246, 174, 255), dir_sign=1, thickness=2, sweep_deg=(-85, 15))
+                draw_crescent_slash(im, px + sp.width // 2 + 5, mid_y - 4, min(w // 2 - 2, 24), min(h // 2 - 2, 24), (82, 224, 255, 240), (255, 246, 174, 255), dir_sign=1, thickness=3, sweep_deg=(-85, 15))
             elif idx == 2:
-                draw_crescent_slash(im, px + sp.width // 2 + 4, mid_y, min(w // 2 - 1, 19), min(h // 2 - 1, 19), (82, 224, 255, 250), (255, 252, 208, 255), dir_sign=1, thickness=3, sweep_deg=(-75, 80))
+                draw_crescent_slash(im, px + sp.width // 2 + 6, mid_y, min(w // 2 - 2, 28), min(h // 2 - 2, 28), (82, 224, 255, 255), (255, 252, 208, 255), dir_sign=1, thickness=4, sweep_deg=(-75, 80))
                 d2 = ImageDraw.Draw(im)
-                draw_jagged_lightning(d2, px + sp.width // 2, py + 4, w - 3, mid_y + 6, (92, 228, 255, 245), (255, 252, 218, 255), segments=4, jitter=4.0, seed=idx + 3)
+                draw_jagged_lightning(d2, px + sp.width // 2, py + 5, w - 4, mid_y + 8, (92, 228, 255, 245), (255, 252, 218, 255), segments=5, jitter=5.0, seed=idx + 3)
             elif idx == 3:
-                draw_crescent_slash(im, px + sp.width // 2 + 5, mid_y + 3, min(w // 2 - 1, 17), min(h // 2 - 1, 15), (72, 206, 245, 180), (255, 244, 178, 210), dir_sign=1, thickness=2, sweep_deg=(-15, 85))
+                draw_crescent_slash(im, px + sp.width // 2 + 7, mid_y + 4, min(w // 2 - 2, 25), min(h // 2 - 2, 22), (72, 206, 245, 185), (255, 244, 178, 215), dir_sign=1, thickness=2, sweep_deg=(-15, 85))
                 d2 = ImageDraw.Draw(im)
-                draw_spark_burst(d2, w - 5, mid_y + 2, 9, (92, 228, 255, 215), (255, 250, 196, 245), count=6, phase=0.6)
+                draw_spark_burst(d2, w - 7, mid_y + 3, 13, (92, 228, 255, 220), (255, 250, 196, 250), count=8, phase=0.6)
 
     return im
 
@@ -1377,32 +1408,32 @@ def build_minion_sheet(masters: Dict[str, Image.Image]) -> Tuple[Image.Image, di
 
     for team in ("blue", "red"):
         is_b = team == "blue"
-        anims[f"melee_{team}_idle"] = seq(f"minion_melee_{team}", [(19, 17, 0.10)], "biped", "sword_slash", "idle", is_b)
-        run_sp = [(17, 17, 0.12), (21, 17, 0.12), (17, 17, 0.12), (19, 17, 0.12)] if is_b else [(19, 17, 0.12), (17, 17, 0.12), (19, 17, 0.12), (23, 17, 0.12)]
-        anims[f"melee_{team}_run"] = seq(f"minion_melee_{team}", run_sp, "biped", "sword_slash", "run", is_b)
-        anims[f"melee_{team}_attack"] = seq(f"minion_melee_{team}", [(19, 17, 0.10), (21, 21, 0.10), (21, 19, 0.10), (21, 19, 0.10)], "biped", "sword_slash", "attack", is_b)
-        anims[f"melee_{team}_dead"] = seq(f"minion_melee_{team}", [(19, 17, 0.15), (19, 19, 0.15), (21, 19, 0.15)], "biped", "sword_slash", "dead", is_b)
+        # Scaled crisp Honor of Kings lane minions (readable vs 29x50 champions, still clearly smaller than heroes!)
+        anims[f"melee_{team}_idle"] = seq(f"minion_melee_{team}", [(25, 23, 0.10)], "biped", "sword_slash", "idle", is_b)
+        anims[f"melee_{team}_run"] = seq(f"minion_melee_{team}", [(25, 23, 0.12), (27, 23, 0.12), (25, 23, 0.12), (27, 23, 0.12)], "biped", "sword_slash", "run", is_b)
+        anims[f"melee_{team}_attack"] = seq(f"minion_melee_{team}", [(25, 23, 0.10), (29, 27, 0.10), (29, 25, 0.10), (27, 25, 0.10)], "biped", "sword_slash", "attack", is_b)
+        anims[f"melee_{team}_dead"] = seq(f"minion_melee_{team}", [(25, 23, 0.15), (27, 23, 0.15), (27, 23, 0.15)], "biped", "sword_slash", "dead", is_b)
 
-        anims[f"range_{team}_idle"] = seq(f"minion_range_{team}", [(15, 19, 0.10)], "mage", "arcane_cast", "idle", is_b)
-        anims[f"range_{team}_run"] = seq(f"minion_range_{team}", [(15, 19, 0.12), (17, 21, 0.12), (15, 19, 0.12), (15, 21, 0.12)], "mage", "arcane_cast", "run", is_b)
-        anims[f"range_{team}_attack"] = seq(f"minion_range_{team}", [(15, 19, 0.10), (17, 19, 0.10), (17, 21, 0.10), (17, 25, 0.10)], "mage", "arcane_cast", "attack", is_b)
-        anims[f"range_{team}_dead"] = seq(f"minion_range_{team}", [(15, 19, 0.15), (19, 19, 0.15), (21, 19, 0.15)], "mage", "arcane_cast", "dead", is_b)
+        anims[f"range_{team}_idle"] = seq(f"minion_range_{team}", [(21, 25, 0.10)], "mage", "arcane_cast", "idle", is_b)
+        anims[f"range_{team}_run"] = seq(f"minion_range_{team}", [(21, 25, 0.12), (23, 27, 0.12), (21, 25, 0.12), (21, 27, 0.12)], "mage", "arcane_cast", "run", is_b)
+        anims[f"range_{team}_attack"] = seq(f"minion_range_{team}", [(21, 25, 0.10), (23, 27, 0.10), (25, 29, 0.10), (25, 31, 0.10)], "mage", "arcane_cast", "attack", is_b)
+        anims[f"range_{team}_dead"] = seq(f"minion_range_{team}", [(21, 25, 0.15), (25, 25, 0.15), (27, 25, 0.15)], "mage", "arcane_cast", "dead", is_b)
 
         # Morgard-buffed minions -> Overlord Vanguards (melee) & Dragon Cannons (ranged)!
-        anims[f"melee_{team}_morgard_idle"] = seq(f"minion_vanguard_{team}", [(23, 25, 0.10)], "biped", "overlord_wave", "idle", is_b)
-        anims[f"melee_{team}_morgard_run"] = seq(f"minion_vanguard_{team}", [(21, 25, 0.12), (25, 27, 0.12), (21, 25, 0.12), (19, 27, 0.12)], "biped", "overlord_wave", "run", is_b)
-        anims[f"melee_{team}_morgard_attack"] = seq(f"minion_vanguard_{team}", [(21, 25, 0.10), (23, 25, 0.10), (21, 23, 0.10), (21, 23, 0.10)], "biped", "overlord_wave", "attack", is_b)
-        anims[f"melee_{team}_morgard_dead"] = seq(f"minion_vanguard_{team}", [(23, 25, 0.15), (23, 23, 0.15), (25, 21, 0.15)], "biped", "overlord_wave", "dead", is_b)
+        anims[f"melee_{team}_morgard_idle"] = seq(f"minion_vanguard_{team}", [(34, 38, 0.10)], "biped", "overlord_wave", "idle", is_b)
+        anims[f"melee_{team}_morgard_run"] = seq(f"minion_vanguard_{team}", [(34, 38, 0.12), (38, 40, 0.12), (34, 38, 0.12), (36, 40, 0.12)], "biped", "overlord_wave", "run", is_b)
+        anims[f"melee_{team}_morgard_attack"] = seq(f"minion_vanguard_{team}", [(34, 38, 0.10), (42, 40, 0.10), (42, 38, 0.10), (38, 38, 0.10)], "biped", "overlord_wave", "attack", is_b)
+        anims[f"melee_{team}_morgard_dead"] = seq(f"minion_vanguard_{team}", [(34, 38, 0.15), (36, 36, 0.15), (38, 34, 0.15)], "biped", "overlord_wave", "dead", is_b)
 
-        anims[f"range_{team}_morgard_idle"] = seq(f"minion_cannon_{team}", [(19, 25, 0.10)], "siege", "cannon_blast", "idle", is_b)
-        anims[f"range_{team}_morgard_run"] = seq(f"minion_cannon_{team}", [(19, 25, 0.12), (21, 27, 0.12), (19, 25, 0.12), (19, 27, 0.12)], "siege", "cannon_blast", "run", is_b)
-        anims[f"range_{team}_morgard_attack"] = seq(f"minion_cannon_{team}", [(19, 25, 0.10), (19, 25, 0.10), (19, 27, 0.10), (19, 27, 0.10)], "siege", "cannon_blast", "attack", is_b)
-        anims[f"range_{team}_morgard_dead"] = seq(f"minion_cannon_{team}", [(19, 25, 0.15), (23, 23, 0.15), (25, 21, 0.15)], "siege", "cannon_blast", "dead", is_b)
+        anims[f"range_{team}_morgard_idle"] = seq(f"minion_cannon_{team}", [(32, 34, 0.10)], "siege", "cannon_blast", "idle", is_b)
+        anims[f"range_{team}_morgard_run"] = seq(f"minion_cannon_{team}", [(32, 34, 0.12), (34, 36, 0.12), (32, 34, 0.12), (34, 36, 0.12)], "siege", "cannon_blast", "run", is_b)
+        anims[f"range_{team}_morgard_attack"] = seq(f"minion_cannon_{team}", [(32, 34, 0.10), (38, 36, 0.10), (38, 36, 0.10), (34, 34, 0.10)], "siege", "cannon_blast", "attack", is_b)
+        anims[f"range_{team}_morgard_dead"] = seq(f"minion_cannon_{team}", [(32, 34, 0.15), (34, 32, 0.15), (36, 30, 0.15)], "siege", "cannon_blast", "dead", is_b)
 
         anims[f"{team}_projectile"] = [(0.10, draw_minion_projectile_frame(is_b, i)) for i in range(3)]
         anims[f"{team}_hit_effect"] = [
             (0.10, draw_minion_hit_effect_frame(sz, sz, is_b, i))
-            for i, sz in enumerate((11, 13, 15))
+            for i, sz in enumerate((13, 15, 19))
         ]
 
     return pack_fanim(anims)
@@ -1608,7 +1639,7 @@ def main():
         generated.append((f"ingame/{team}_nexus_orb", save_sheet_and_fanim(roots, f"aseprite_resources/ingame/{team}_nexus_orb", no_sheet, no_anim)))
 
         nd_sheet, nd_anim = pack_fanim({
-            "destroy": [(0.07, draw_nexus_destroy_frame(nm, 157, 165, is_b, i, 13)) for i in range(13)],
+            "destroy": [(0.07, draw_nexus_destroy_frame(nm, 128, 134, is_b, i, 13)) for i in range(13)],
         })
         generated.append((f"ingame/{team}_nexus_destroy_effect", save_sheet_and_fanim(roots, f"aseprite_resources/ingame/{team}_nexus_destroy_effect", nd_sheet, nd_anim)))
 
@@ -1616,7 +1647,7 @@ def main():
     m_sheet, m_anim = build_minion_sheet(masters)
     generated.append(("UI_aseprite/minion", save_sheet_and_fanim(roots, "aseprite_resources/UI_aseprite/minion", m_sheet, m_anim)))
 
-    # 3. Native 4 Jungle Camps with EXACT 0.8.0 multi-size frame tables & signature HoK VFX!
+    # 3. Native 4 Jungle Camps — EPIC HONOR OF KINGS SCALE (clearly bulkier than 29x50 champions!)
     def build_jungle_camp(mkey: str, rig: str, vfx: str, specs: Dict[str, List[Tuple[int, int, float]]], body_box: Tuple[int, int], floating: bool = False):
         m = masters[mkey]
         out: Dict[str, List[Tuple[float, Image.Image]]] = {}
@@ -1628,88 +1659,79 @@ def main():
             ]
         return pack_fanim(out)
 
-    # Red Buff (rhino): 71x45 molten magma slam frames!
+    # Red Buff (rhino): MASSIVE 76x78 Crimson Demon -> 98x80 molten magma slam!
     rhino_sh, rhino_an = build_jungle_camp(
         "red_buff", "biped", "magma_slam",
         {
-            "idle": [(59, 45, 0.14)] * 4,
-            "run": [(59, 43, 0.08), (61, 43, 0.08), (63, 43, 0.08), (63, 45, 0.08),
-                    (61, 45, 0.08), (63, 49, 0.08), (61, 51, 0.08), (63, 49, 0.08)],
-            "attack": [(57, 45, 0.08), (57, 45, 0.08), (71, 45, 0.08), (71, 45, 0.08), (69, 45, 0.08)],
-            "dead": [(59, 45, 0.15), (59, 43, 0.15), (59, 43, 0.15), (59, 43, 0.15)],
+            "idle": [(76, 78, 0.14)] * 4,
+            "run": [(78, 78, 0.08)] * 8,
+            "attack": [(78, 78, 0.08), (78, 78, 0.08), (98, 80, 0.08), (98, 80, 0.08), (92, 78, 0.08)],
+            "dead": [(76, 78, 0.15)] * 4,
         },
-        body_box=(48, 41),
+        body_box=(72, 74),
     )
     generated.append(("ingame/rhino", save_sheet_and_fanim(roots, "aseprite_resources/ingame/rhino", rhino_sh, rhino_an)))
 
-    # Blue Buff (mushroom): 47x45 azure frost-claw sweep!
+    # Blue Buff (mushroom): MASSIVE 72x74 Azure Spirit Golem -> 90x76 frost-claw sweep!
     mush_sh, mush_an = build_jungle_camp(
         "blue_buff", "biped", "frost_claw",
         {
-            "idle": [(41, 43, 0.14), (43, 41, 0.14), (43, 41, 0.14), (43, 41, 0.14)],
-            "run": [(43, 41, 0.08), (43, 43, 0.08), (43, 45, 0.08), (43, 43, 0.08),
-                    (43, 41, 0.08), (43, 43, 0.08), (43, 45, 0.08), (43, 43, 0.08)],
-            "attack": [(45, 43, 0.08), (47, 45, 0.08), (47, 41, 0.08), (45, 41, 0.08), (43, 41, 0.08)],
-            "dead": [(43, 41, 0.15), (45, 41, 0.15), (45, 41, 0.15), (45, 41, 0.15)],
+            "idle": [(72, 74, 0.14)] * 4,
+            "run": [(74, 74, 0.08)] * 8,
+            "attack": [(74, 74, 0.08), (76, 76, 0.08), (90, 76, 0.08), (90, 74, 0.08), (82, 74, 0.08)],
+            "dead": [(72, 74, 0.15)] * 4,
         },
-        body_box=(37, 39),
+        body_box=(68, 70),
     )
     generated.append(("ingame/mushroom", save_sheet_and_fanim(roots, "aseprite_resources/ingame/mushroom", mush_sh, mush_an)))
 
-    # Lizard (stump): scurrying quadruped & turquoise bite-slash!
+    # Lizard (stump): chunky 58x50 jungle lizard -> 68x52 turquoise bite-slash!
     stump_sh, stump_an = build_jungle_camp(
         "lizard", "quadruped", "jade_bite",
         {
-            "idle": [(33, 41, 0.14), (35, 41, 0.14), (37, 41, 0.14), (35, 41, 0.14)],
-            "run": [(35, 41, 0.08), (33, 37, 0.08), (33, 35, 0.08), (33, 37, 0.08),
-                    (35, 41, 0.08), (37, 37, 0.08), (37, 35, 0.08), (37, 37, 0.08)],
-            "attack": [(39, 41, 0.08), (41, 41, 0.08), (27, 41, 0.08), (29, 41, 0.08), (29, 41, 0.08)],
-            "dead": [(35, 41, 0.15)] * 4,
+            "idle": [(58, 50, 0.14)] * 4,
+            "run": [(60, 50, 0.08)] * 8,
+            "attack": [(62, 50, 0.08), (68, 52, 0.08), (68, 52, 0.08), (64, 50, 0.08), (60, 50, 0.08)],
+            "dead": [(58, 50, 0.15)] * 4,
         },
-        body_box=(29, 32),
+        body_box=(54, 46),
     )
     generated.append(("ingame/stump", save_sheet_and_fanim(roots, "aseprite_resources/ingame/stump", stump_sh, stump_an)))
 
-    # Firebird (bee): 16f fast 0.03s wing-flapping + 33x39 flame-feather burst!
-    bee_16 = [
-        (27, 23, 0.03), (27, 23, 0.03), (25, 23, 0.03), (27, 23, 0.03),
-        (27, 25, 0.03), (25, 31, 0.03), (25, 41, 0.03), (25, 31, 0.03),
-        (27, 27, 0.03), (27, 27, 0.03), (25, 27, 0.03), (27, 27, 0.03),
-        (27, 25, 0.03), (25, 31, 0.03), (25, 41, 0.03), (25, 31, 0.03),
-    ]
+    # Firebird (bee): vivid 50x52 flame-pheasant (2.2x bigger!) -> 62x58 flame-feather burst!
     bee_sh, bee_an = build_jungle_camp(
         "bird", "winged", "flame_feather",
         {
-            "idle": bee_16,
-            "run": bee_16,
-            "attack": [(29, 21, 0.08), (25, 23, 0.08), (33, 39, 0.08), (29, 31, 0.08), (27, 25, 0.08)],
-            "dead": [(25, 31, 0.15), (25, 45, 0.15), (25, 51, 0.15), (27, 53, 0.15)],
+            "idle": [(50, 52, 0.04)] * 12,
+            "run": [(52, 52, 0.04)] * 12,
+            "attack": [(52, 52, 0.08), (54, 54, 0.08), (64, 58, 0.08), (60, 56, 0.08), (54, 52, 0.08)],
+            "dead": [(50, 54, 0.15)] * 4,
         },
-        body_box=(23, 21),
+        body_box=(46, 46),
     )
     generated.append(("ingame/bee", save_sheet_and_fanim(roots, "aseprite_resources/ingame/bee", bee_sh, bee_an)))
 
-    # 4. Native Epic Dragons: Serpen (227x225 Thunderclap!) & Epic (Overlord -> Shadow Overlord + 51x41 Knock-up Geyser!)
+    # 4. Native Epic Dragons: Serpen (90x96 Tyrant + 225x225 Thunderclap!) & Epic (120x144 Overlord + 60x48 Knock-up Geyser!)
     tyrant_m = masters["tyrant"]
     shadow_tyrant_m = masters["shadow_tyrant"]
-    serp_atk_sizes = [(59, 75), (89, 75), (197, 195), (201, 199), (227, 225)]
-    serp_dead_sizes = [(59, 79), (59, 79), (59, 87), (59, 87), (59, 87), (57, 87), (57, 87), (3, 3)]
+    serp_atk_sizes = [(90, 94), (112, 96), (205, 205), (215, 215), (225, 225)]
+    serp_dead_sizes = [(90, 94), (90, 94), (90, 98), (90, 98), (90, 98), (88, 98), (88, 98), (3, 3)]
     serp_sh, serp_an = pack_fanim({
-        "base": [(0.10, render_unit_frame(tyrant_m, 59, 79, "quadruped", "storm_cleave", "idle", 0, 1))],
-        "idle": [(0.16, render_unit_frame(tyrant_m, 59, h_i, "quadruped", "storm_cleave", "idle", i, 4)) for i, h_i in enumerate((79, 79, 77, 79))],
+        "base": [(0.10, render_unit_frame(tyrant_m, 90, 94, "quadruped", "storm_cleave", "idle", 0, 1, body_max_wh=(86, 90)))],
+        "idle": [(0.16, render_unit_frame(tyrant_m, 90, 94, "quadruped", "storm_cleave", "idle", i, 4, body_max_wh=(86, 90))) for i in range(4)],
         "attack": [(0.08, draw_tyrant_thunderclap_frame(tyrant_m, shadow_tyrant_m, fw, fh, i)) for i, (fw, fh) in enumerate(serp_atk_sizes)],
-        "dead": [(0.08, Image.new("RGBA", (3, 3), (0, 0, 0, 0)) if fw == 3 else render_unit_frame(tyrant_m, fw, fh, "quadruped", "storm_cleave", "dead", i, 7)) for i, (fw, fh) in enumerate(serp_dead_sizes)],
+        "dead": [(0.08, Image.new("RGBA", (3, 3), (0, 0, 0, 0)) if fw == 3 else render_unit_frame(tyrant_m, fw, fh, "quadruped", "storm_cleave", "dead", i, 7, body_max_wh=(86, 90))) for i, (fw, fh) in enumerate(serp_dead_sizes)],
     })
     generated.append(("ingame/serpen", save_sheet_and_fanim(roots, "aseprite_resources/ingame/serpen", serp_sh, serp_an)))
 
     overlord_m = masters["overlord"]
     shadow_overlord_m = masters["shadow_overlord"]
-    epic_atk_sizes = [(109, 133), (109, 137), (109, 141), (113, 123), (113, 119)]
-    epic_tgt_sizes = [(31, 41), (35, 41), (43, 41), (41, 41), (51, 41), (47, 37), (49, 33)]
-    epic_dead_sizes = [(109, 137), (109, 141), (109, 145), (109, 145), (109, 145), (109, 145), (109, 145), (109, 145), (109, 145), (93, 133), (123, 139), (167, 143), (191, 149)]
+    epic_atk_sizes = [(120, 144), (120, 148), (122, 152), (126, 136), (126, 132)]
+    epic_tgt_sizes = [(36, 46), (42, 46), (50, 48), (48, 48), (58, 48), (54, 44), (54, 40)]
+    epic_dead_sizes = [(120, 146), (120, 150), (120, 152), (120, 152), (120, 152), (120, 152), (120, 152), (120, 152), (120, 152), (104, 140), (134, 146), (172, 150), (192, 154)]
     epic_sh, epic_an = pack_fanim({
-        "base": [(0.10, render_unit_frame(overlord_m, 109, 129, "water_titan", "overlord_wave", "base", 0, 1, water_base=True))],
-        "idle": [(0.16, render_unit_frame(overlord_m, 109, h_i, "water_titan", "overlord_wave", "idle", i, 4, water_base=True)) for i, h_i in enumerate((133, 129, 125, 129))],
+        "base": [(0.10, render_unit_frame(overlord_m, 120, 140, "water_titan", "overlord_wave", "base", 0, 1, water_base=True, body_max_wh=(114, 134)))],
+        "idle": [(0.16, render_unit_frame(overlord_m, 120, h_i, "water_titan", "overlord_wave", "idle", i, 4, water_base=True, body_max_wh=(114, 134))) for i, h_i in enumerate((144, 140, 136, 140))],
         "attack_left": [(0.08, draw_overlord_attack_frame(overlord_m, shadow_overlord_m, fw, fh, i, is_right=False)) for i, (fw, fh) in enumerate(epic_atk_sizes)],
         "attack_right": [(0.08, draw_overlord_attack_frame(overlord_m, shadow_overlord_m, fw, fh, i, is_right=True)) for i, (fw, fh) in enumerate(epic_atk_sizes)],
         "attack_target_effect": [(0.06, draw_overlord_target_effect(fw, fh, i)) for i, (fw, fh) in enumerate(epic_tgt_sizes)],
@@ -1717,25 +1739,24 @@ def main():
     })
     generated.append(("ingame/epic", save_sheet_and_fanim(roots, "aseprite_resources/ingame/epic", epic_sh, epic_an)))
 
-    # 5. Custom Native-1x Units (16 units with articulated 6f run + 5f VFX attack!)
+    # 5. Custom Native-1x Units (16 units — EPIC Honor of Kings scale matching champions & buffs!)
     custom_units = [
-        # (uname, mkey, size, rig, vfx_style, is_tower, is_blue, floating)
         ("kg_mid_tower_blue",      "tower_blue",                 (31, 63), "biped",     "sword_slash",   True,  True,  False),
         ("kg_mid_tower_red",       "tower_red",                  (31, 63), "biped",     "sword_slash",   True,  False, False),
-        ("kg_wolf",                "wolf",                       (42, 40), "quadruped", "violet_claw",   False, True,  False),
-        ("kg_boar",                "boar",                       (40, 34), "quadruped", "tusk_gore",     False, True,  False),
-        ("kg_space_spirit",        "space_spirit",               (28, 36), "spirit",    "aqua_wave",     False, True,  True),
-        ("kg_red_falcon",          "red_falcon",                 (40, 36), "winged",    "flame_feather", False, False, True),
-        ("kg_ballista_blue",       "minion_ballista_blue",       (30, 30), "siege",     "cannon_blast",  False, True,  False),
-        ("kg_ballista_red",        "minion_ballista_red",        (30, 30), "siege",     "cannon_blast",  False, False, False),
-        ("kg_cannon_blue",         "minion_cannon_blue",         (32, 32), "siege",     "cannon_blast",  False, True,  False),
-        ("kg_cannon_red",          "minion_cannon_red",          (32, 32), "siege",     "cannon_blast",  False, False, False),
-        ("kg_super_blue",          "minion_super_blue",          (34, 36), "biped",     "sword_slash",   False, True,  False),
-        ("kg_super_red",           "minion_super_red",           (34, 36), "biped",     "sword_slash",   False, False, False),
-        ("kg_vanguard_blue",       "minion_vanguard_blue",       (38, 40), "biped",     "overlord_wave", False, True,  False),
-        ("kg_vanguard_red",        "minion_vanguard_red",        (38, 40), "biped",     "overlord_wave", False, False, False),
-        ("kg_storm_vanguard_blue", "minion_storm_vanguard_blue", (42, 44), "winged",    "storm_cleave",  False, True,  False),
-        ("kg_storm_vanguard_red",  "minion_storm_vanguard_red",  (42, 44), "winged",    "storm_cleave",  False, False, False),
+        ("kg_wolf",                "wolf",                       (58, 52), "quadruped", "violet_claw",   False, True,  False),
+        ("kg_boar",                "boar",                       (56, 48), "quadruped", "tusk_gore",     False, True,  False),
+        ("kg_space_spirit",        "space_spirit",               (38, 50), "spirit",    "aqua_wave",     False, True,  True),
+        ("kg_red_falcon",          "red_falcon",                 (60, 54), "winged",    "flame_feather", False, False, True),
+        ("kg_ballista_blue",       "minion_ballista_blue",       (40, 38), "siege",     "cannon_blast",  False, True,  False),
+        ("kg_ballista_red",        "minion_ballista_red",        (40, 38), "siege",     "cannon_blast",  False, False, False),
+        ("kg_cannon_blue",         "minion_cannon_blue",         (44, 42), "siege",     "cannon_blast",  False, True,  False),
+        ("kg_cannon_red",          "minion_cannon_red",          (44, 42), "siege",     "cannon_blast",  False, False, False),
+        ("kg_super_blue",          "minion_super_blue",          (46, 48), "biped",     "sword_slash",   False, True,  False),
+        ("kg_super_red",           "minion_super_red",           (46, 48), "biped",     "sword_slash",   False, False, False),
+        ("kg_vanguard_blue",       "minion_vanguard_blue",       (52, 54), "biped",     "overlord_wave", False, True,  False),
+        ("kg_vanguard_red",        "minion_vanguard_red",        (52, 54), "biped",     "overlord_wave", False, False, False),
+        ("kg_storm_vanguard_blue", "minion_storm_vanguard_blue", (58, 60), "winged",    "storm_cleave",  False, True,  False),
+        ("kg_storm_vanguard_red",  "minion_storm_vanguard_red",  (58, 60), "winged",    "storm_cleave",  False, False, False),
     ]
     for uname, mkey, sz, rig, vfx, is_tw, is_b, flt in custom_units:
         sh, an = build_standard_champion_unit(

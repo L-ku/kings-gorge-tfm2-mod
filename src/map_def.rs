@@ -207,39 +207,76 @@ impl StableMapCustomizer for KingsGorgeMapCustomizer {
 
         maybe_write_schema_diag(doc);
 
+        let mut log = String::new();
+        fn set_log(log: &mut String, doc: &mut StableJsonDoc<'_>, key: &str, val: &str) {
+            let ok = doc.set_json(key, val);
+            log.push_str(&format!("{key}: ok={ok} (len={})\n", val.len()));
+        }
+
         // 1. Adapt `walls` and `bushes` strictly to the host's exact serde representation!
         if let Some(w_sample) = doc.get_json("walls") {
             let schema = detect_grid_schema(&w_sample);
             let encoded = format_grid_for_schema(&map_data::WALL_COL_BITS, schema, false);
-            let _ = doc.set_json("walls", &encoded);
+            set_log(&mut log, doc, "walls", &encoded);
         }
         if let Some(b_sample) = doc.get_json("bushes") {
             let schema = detect_grid_schema(&b_sample);
             let encoded = format_grid_for_schema(&map_data::BUSH_COL_BITS, schema, true);
-            let _ = doc.set_json("bushes", &encoded);
+            set_log(&mut log, doc, "bushes", &encoded);
         }
 
         // 2. Apply full 30x30 macro graph & coordinates (synchronized 1:1 with map_setting.map_setting!)
-        let _ = doc.set_json("regions", map_data::REGIONS_JSON);
-        let _ = doc.set_json("region_adj", map_data::REGION_ADJ_JSON);
-        let _ = doc.set_json("region_dist", map_data::REGION_DIST_JSON);
-        let _ = doc.set_json("region_centers", map_data::REGION_CENTERS_JSON);
-        let _ = doc.set_json("is_line_region", map_data::IS_LINE_REGION_JSON);
-        let _ = doc.set_json("lane_regions", map_data::LANE_REGIONS_JSON);
-        let _ = doc.set_json("nexus_pos", map_data::NEXUS_POS_JSON);
-        let _ = doc.set_json("fountains", map_data::FOUNTAINS_JSON);
-        let _ = doc.set_json("lanes", map_data::LANES_JSON);
+        set_log(&mut log, doc, "regions", map_data::REGIONS_JSON);
+        set_log(&mut log, doc, "region_adj", map_data::REGION_ADJ_JSON);
+        set_log(&mut log, doc, "region_dist", map_data::REGION_DIST_JSON);
+        set_log(&mut log, doc, "region_centers", map_data::REGION_CENTERS_JSON);
+        set_log(&mut log, doc, "is_line_region", map_data::IS_LINE_REGION_JSON);
+        set_log(&mut log, doc, "lane_regions", map_data::LANE_REGIONS_JSON);
+        set_log(&mut log, doc, "nexus_pos", map_data::NEXUS_POS_JSON);
 
-        // 3. Apply authentic King's Gorge 8 native towers + 4 core camps + Overlord/Tyrant
-        //    (only overwrite if host's vanilla schema matches nested `"pos":[[...],[...]]` format)
-        if doc.get_json("towers").is_some_and(|s| s.contains("\"ty\"") && s.contains("\"pos\":[[")) {
-            let _ = doc.set_json("towers", map_data::TOWERS_NATIVE_JSON);
+        // 3. Fountains: match host schema (4-int bounding rects [[x0,y0,x1,y1],...] in 0.8.0!)
+        if let Some(f_sample) = doc.get_json("fountains") {
+            let commas_in_first = f_sample
+                .split("],[")
+                .next()
+                .map_or(0, |s| s.matches(',').count());
+            if commas_in_first >= 3 {
+                set_log(&mut log, doc, "fountains", map_data::FOUNTAINS_JSON);
+            } else {
+                let pts = format!(
+                    "[[{},{}],[{},{}]]",
+                    map_data::FOUNTAIN_BLUE.0,
+                    map_data::FOUNTAIN_BLUE.1,
+                    map_data::FOUNTAIN_RED.0,
+                    map_data::FOUNTAIN_RED.1
+                );
+                set_log(&mut log, doc, "fountains", &pts);
+            }
+        }
+        set_log(&mut log, doc, "lanes", map_data::LANES_JSON);
+
+        // 4. Apply authentic King's Gorge 8 native towers + 4 core camps + Overlord/Tyrant
+        if let Some(t_orig) = doc.get_json("towers") {
+            log.push_str(&format!("orig_towers={t_orig}\n"));
+            if t_orig.contains("\"ty\"") && t_orig.contains("\"pos\":[[") {
+                set_log(&mut log, doc, "towers", map_data::TOWERS_NATIVE_JSON);
+            }
         }
         NEEDS_SDK_MID_HG.store(true, Ordering::Relaxed);
 
-        if doc.get_json("camps").is_some_and(|s| s.contains("\"ty\"") && s.contains("\"pos\":[[")) {
-            let _ = doc.set_json("camps", map_data::CAMPS_NATIVE_JSON);
+        if let Some(c_orig) = doc.get_json("camps") {
+            log.push_str(&format!("orig_camps={c_orig}\n"));
+            if c_orig.contains("\"ty\"") && c_orig.contains("\"pos\":[[") {
+                set_log(&mut log, doc, "camps", map_data::CAMPS_NATIVE_JSON);
+            }
         }
         NEEDS_SDK_EXTRA_CAMPS.store(true, Ordering::Relaxed);
+
+        // Write lightweight diagnostic report to verify every field committed cleanly
+        let diag_path = crate::config::config_path().with_file_name("map_apply_diag.txt");
+        if let Some(p) = diag_path.parent() {
+            let _ = std::fs::create_dir_all(p);
+        }
+        let _ = std::fs::write(diag_path, log);
     }
 }

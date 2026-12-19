@@ -174,6 +174,8 @@ def build_kings_gorge_blueprint() -> dict:
 
     # Key strategic coordinates (world units)
     nexus_pos = [tile_center(3, 26), tile_center(26, 3)]
+    # TFM2 0.8.0 MapDef.fountains expects 4-element bounding rects [x_min, y_min, x_max, y_max] per team!
+    fountain_rects = [[0, 896000, 64000, 960000], [896000, 0, 960000, 64000]]
     fountains = [tile_center(1, 28), tile_center(28, 1)]
 
     # 8 native towers + 9th Mid Highground tower (explicitly stored for native-or-SDK placement)
@@ -200,8 +202,8 @@ def build_kings_gorge_blueprint() -> dict:
         {"ty": "Serpen",   "pos": [tile_center(19, 21), tile_center(19, 21)]}, # Tyrant / Shadow Tyrant
     ]
     extra_camps = {
-        "wolf": [tile_center(6, 17),  tile_center(23, 12)],  # 魔种狼 (Blue jungle)
-        "boar": [tile_center(14, 20), tile_center(15, 9)],   # 魔种野猪/三猪 (Red jungle)
+        "wolf": [tile_center(5, 18),  tile_center(24, 11)],  # 魔种狼 (dead-center in Blue/Red Wolf alcove)
+        "boar": [tile_center(14, 21), tile_center(15, 8)],   # 魔种野猪/三猪 (dead-center in Red/Blue Boar alcove)
     }
 
     # Special King's Gorge objective positions
@@ -410,6 +412,7 @@ def build_kings_gorge_blueprint() -> dict:
         "lane_regions": lane_regions,
         "nexus_pos": nexus_pos,
         "fountains": fountains,
+        "fountain_rects": fountain_rects,
         "lanes": lanes,
         "towers": towers_native_8,
         "mid_highground_pos": mid_highground_pos,
@@ -758,7 +761,7 @@ def emit_rust_map_data(out_rs: Path, bp: dict, path: np.ndarray) -> None:
         f"pub const IS_LINE_REGION_JSON: &str = r#\"{j(bp['is_line_region'])}\"#;",
         f"pub const LANE_REGIONS_JSON: &str = r#\"{j(bp['lane_regions'])}\"#;",
         f"pub const NEXUS_POS_JSON: &str = r#\"{j(bp['nexus_pos'])}\"#;",
-        f"pub const FOUNTAINS_JSON: &str = r#\"{j(bp['fountains'])}\"#;",
+        f"pub const FOUNTAINS_JSON: &str = r#\"{j(bp['fountain_rects'])}\"#;",
         f"pub const LANES_JSON: &str = r#\"{j(bp['lanes'])}\"#;",
         f"pub const TOWERS_NATIVE_JSON: &str = r#\"{j(bp['towers'])}\"#;",
         f"pub const CAMPS_NATIVE_JSON: &str = r#\"{j(bp['camps'])}\"#;",

@@ -9,10 +9,15 @@
 use std::f32::consts::TAU;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use mod_api_stable::{StableClient, TextAlignXV1, TextAlignYV1};
+use mod_api_stable::{SceneKindV1, StableClient, TextAlignXV1, TextAlignYV1};
 
 use crate::audio::{play_event_audio, play_sfx_only};
-use crate::config::load_global_config;
+use crate::config::{config_path, load_global_config};
+
+#[inline]
+fn is_match_scene(ctx: &StableClient<'_>) -> bool {
+    matches!(ctx.scene_kind(), Some(SceneKindV1::InGame | SceneKindV1::GameTest))
+}
 use crate::map_data;
 use crate::state::{bus, BannerEvent, DragonPhase, RenderSnapshot, VfxEvent, VfxKind};
 
@@ -118,7 +123,7 @@ impl HudState {
         let dt = (dt_micros as f32 / 1_000_000.0).clamp(0.0, 0.1);
         self.anim_time += dt;
 
-        if !ctx.is_in_game() {
+        if !is_match_scene(ctx) {
             self.cached.active = false;
             self.active_banner = None;
             self.active_vfx.clear();
@@ -179,16 +184,23 @@ impl HudState {
 
     /// World-space Honor of Kings Auras + Explosive Combat VFX (`"Game"`) & HUD Banner (`"UI"`).
     pub fn post_render(&self, ctx: &mut StableClient<'_>) {
-        if !ctx.is_in_game() || !self.cached.active {
+        if !is_match_scene(ctx) || !self.cached.active {
             return;
         }
 
         // ==================== A. WORLD-SPACE AURAS & COMBAT VFX ON "Game" ====================
         if let Some((mw, mh)) = ctx.draw_map_size("Game") {
             if !WROTE_HUD_DIAG.swap(true, Ordering::Relaxed) {
-                let diag = format!("Game map_size=({mw:.1}, {mh:.1}), active_buffs={}\n", self.cached.buff_visuals.len());
-                let _ = std::fs::create_dir_all("config/kings_gorge");
-                let _ = std::fs::write("config/kings_gorge/hud_diag.txt", diag);
+                let diag = format!(
+                    "scene={:?}, Game map_size=({mw:.1}, {mh:.1}), active_buffs={}\n",
+                    ctx.scene_kind(),
+                    self.cached.buff_visuals.len()
+                );
+                let p = config_path().with_file_name("hud_diag.txt");
+                if let Some(dir) = p.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                let _ = std::fs::write(p, diag);
             }
             let ox = (mw - 960.0) * 0.5;
             let oy = (mh - 960.0) * 0.5;
