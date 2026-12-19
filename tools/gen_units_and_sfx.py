@@ -1520,9 +1520,15 @@ def build_hud_atlas(masters: Dict[str, Image.Image]) -> Image.Image:
 
 # ==================== ORIGINAL LIGHTWEIGHT SYNTHESIZED SFX ====================
 
-def write_wav(path: Path, samples: np.ndarray, sr: int = 22050) -> None:
+def write_wav(path: Path, samples: np.ndarray, sr: int = 44100) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    pcm = np.clip(samples * 32767.0, -32767, 32767).astype(np.int16)
+    # Soft saturation + fade edges to guarantee zero clicks or harsh clipping
+    s = np.tanh(samples * 1.15) * 0.72
+    fade = min(len(s) // 10, int(sr * 0.012))
+    if fade > 1:
+        s[:fade] *= np.linspace(0.0, 1.0, fade)
+        s[-fade:] *= np.linspace(1.0, 0.0, fade)
+    pcm = np.clip(s * 32767.0, -32767, 32767).astype(np.int16)
     with wave.open(str(path), "wb") as wf:
         wf.setnchannels(1)
         wf.setsampwidth(2)
@@ -1530,48 +1536,181 @@ def write_wav(path: Path, samples: np.ndarray, sr: int = 22050) -> None:
         wf.writeframes(pcm.tobytes())
 
 
-def synth_sfx(name: str, sr: int = 22050) -> np.ndarray:
+def synth_sfx(name: str, sr: int = 44100) -> np.ndarray:
+    """Warm, pleasant, acoustic-modeled Oriental game SFX (zero harsh raw sine beeps!)."""
     rng = np.random.default_rng(abs(hash(name)) % (2**32))
 
-    def tone(freqs: List[Tuple[float, float, float]], dur: float) -> np.ndarray:
+    def lp_filter(sig: np.ndarray, cutoff_hz: float) -> np.ndarray:
+        """Simple smooth 1-pole low-pass filter for warm natural timbre."""
+        rc = 1.0 / (2.0 * math.pi * max(40.0, cutoff_hz))
+        dt = 1.0 / sr
+        alpha = dt / (rc + dt)
+        out = np.empty_like(sig)
+        y = 0.0
+        for i in range(len(sig)):
+            y += alpha * (sig[i] - y)
+            out[i] = y
+        return out
+
+    def add_reverb(sig: np.ndarray, wet: float = 0.25) -> np.ndarray:
+        """Light lush multi-tap hall tail."""
+        out = sig.copy()
+        for delay_ms, gain in ((29, 0.34), (53, 0.22), (83, 0.14), (127, 0.08)):
+            d = int(sr * delay_ms / 1000.0)
+            if d < len(out):
+                out[d:] += sig[:-d] * (gain * wet)
+        return out
+
+    def guzheng_pluck(freq: float, dur: float, amp: float = 0.5) -> np.ndarray:
+        """Warm Karplus-Strong plucked Oriental string (guzheng / pipa timbre)."""
+        n = int(sr * dur)
+        period = max(4, int(round(sr / freq)))
+        # Filtered warm excitation burst
+        buf = rng.normal(0.0, 1.0, period)
+        buf = lp_filter(buf, freq * 3.2)
+        buf -= buf.mean()
+        out = np.zeros(n, dtype=np.float64)
+        idx = 0
+        damp = 0.9965 if freq < 600 else 0.9945
+        for i in range(n):
+            nxt = (idx + 1) % period
+            out[i] = buf[idx]
+            buf[idx] = 0.5 * (buf[idx] + buf[nxt]) * damp
+            idx = nxt
+        t = np.linspace(0.0, dur, n, endpoint=False)
+        env = np.minimum(1.0, t / 0.006) * np.exp(-t * (2.6 / max(0.2, dur)))
+        peak = np.max(np.abs(out)) + 1e-6
+        return (out / peak) * env * amp
+
+    def temple_bell(freq: float, dur: float, amp: float = 0.48) -> np.ndarray:
+        """Warm Oriental bronze bell / chime with soft decaying overtones."""
         t = np.linspace(0.0, dur, int(sr * dur), endpoint=False)
         sig = np.zeros_like(t)
-        for f0, f1, amp in freqs:
-            f = np.linspace(f0, f1, len(t))
-            phase = 2.0 * np.pi * np.cumsum(f) / sr
-            sig += amp * np.sin(phase)
-        env = np.minimum(1.0, t / 0.015) * np.exp(-t * (4.5 / max(0.15, dur)))
-        return sig * env * 0.45
+        for ratio, a, dec in ((1.0, 1.0, 2.2), (2.0, 0.38, 3.8), (2.756, 0.18, 5.5), (0.5, 0.30, 1.8)):
+            sig += a * np.sin(2.0 * np.pi * freq * ratio * t) * np.exp(-t * dec / max(0.25, dur))
+        env = np.minimum(1.0, t / 0.012)
+        return sig * env * (amp / 1.4)
+
+    def soft_whoosh(dur: float, f_lo: float, f_hi: float, amp: float = 0.45) -> np.ndarray:
+        """Airy cinematic wind / energy whoosh (zero harsh buzz)."""
+        n = int(sr * dur)
+        t = np.linspace(0.0, dur, n, endpoint=False)
+        noise = rng.normal(0.0, 1.0, n)
+        warm = lp_filter(lp_filter(noise, f_hi), f_lo + (f_hi - f_lo) * 0.4)
+        env = np.sin(np.pi * (t / dur)) ** 1.4
+        peak = np.max(np.abs(warm)) + 1e-6
+        return (warm / peak) * env * amp
+
+    def mix_at(total_dur: float, parts: List[Tuple[float, np.ndarray]]) -> np.ndarray:
+        out = np.zeros(int(sr * total_dur), dtype=np.float64)
+        for start_s, clip in parts:
+            s0 = int(start_s * sr)
+            s1 = min(len(out), s0 + len(clip))
+            if s1 > s0:
+                out[s0:s1] += clip[: s1 - s0]
+        return out
 
     if name == "kg_game_start":
-        return np.concatenate([tone([(f, f * 1.005, 0.7), (f * 2, f * 2, 0.25)], 0.24) for f in (523.25, 659.25, 783.99, 1046.5)])
+        # Noble gentle Chang'an pentatonic guzheng arpeggio + warm temple gong (D4-F#4-A4-D5)
+        sig = mix_at(1.25, [
+            (0.00, temple_bell(146.83, 1.10, 0.42)),
+            (0.04, guzheng_pluck(293.66, 0.85, 0.36)),
+            (0.14, guzheng_pluck(369.99, 0.80, 0.36)),
+            (0.24, guzheng_pluck(440.00, 0.80, 0.38)),
+            (0.35, guzheng_pluck(587.33, 0.85, 0.42)),
+        ])
+        return add_reverb(sig, 0.35)
+
     if name == "kg_tyrant":
-        return tone([(180, 95, 0.7), (360, 190, 0.35), (540, 280, 0.2)], 0.55)
+        # Deep resonant golden war-drum + subtle bronze horn chime
+        sig = mix_at(0.85, [
+            (0.00, temple_bell(110.0, 0.80, 0.50)),
+            (0.00, soft_whoosh(0.45, 180, 620, 0.28)),
+            (0.10, guzheng_pluck(220.0, 0.65, 0.32)),
+        ])
+        return add_reverb(sig, 0.32)
+
     if name == "kg_overlord":
-        return tone([(130, 68, 0.8), (260, 136, 0.4), (390, 200, 0.2)], 0.65)
+        # Deep majestic abyssal gong + soft water rush
+        sig = mix_at(0.95, [
+            (0.00, temple_bell(87.31, 0.90, 0.52)),
+            (0.05, soft_whoosh(0.55, 140, 480, 0.32)),
+            (0.12, temple_bell(174.61, 0.70, 0.28)),
+        ])
+        return add_reverb(sig, 0.38)
+
     if name == "kg_storm_dragon":
-        t = np.linspace(0.0, 0.75, int(sr * 0.75), endpoint=False)
-        noise = rng.normal(0.0, 0.22, len(t)) * np.exp(-t * 5.0)
-        return tone([(110, 58, 0.75), (880, 440, 0.25)], 0.75) + noise
+        # Distant cinematic deep thunder roll + noble bell chord
+        sig = mix_at(1.10, [
+            (0.00, soft_whoosh(0.95, 70, 340, 0.48)),
+            (0.04, temple_bell(98.0, 1.00, 0.48)),
+            (0.18, guzheng_pluck(392.0, 0.80, 0.30)),
+            (0.26, guzheng_pluck(587.33, 0.75, 0.28)),
+        ])
+        return add_reverb(sig, 0.40)
+
     if name == "kg_buff_get":
-        return np.concatenate([tone([(587.3, 587.3, 0.6)], 0.12), tone([(880.0, 880.0, 0.7)], 0.22)])
+        # Delicate ascending jade chime sparkle
+        sig = mix_at(0.50, [
+            (0.00, guzheng_pluck(523.25, 0.38, 0.32)),
+            (0.08, guzheng_pluck(659.25, 0.40, 0.35)),
+        ])
+        return add_reverb(sig, 0.28)
+
     if name == "kg_portal":
-        return tone([(320, 960, 0.55), (640, 1280, 0.3)], 0.45)
+        # Silky ethereal wind chime whoosh
+        sig = mix_at(0.65, [
+            (0.00, soft_whoosh(0.55, 220, 1200, 0.34)),
+            (0.06, temple_bell(392.0, 0.55, 0.26)),
+            (0.18, temple_bell(587.33, 0.45, 0.24)),
+        ])
+        return add_reverb(sig, 0.35)
+
     if name == "kg_heal_pack":
-        return np.concatenate([tone([(523.2, 659.2, 0.55)], 0.14), tone([(784.0, 1046.5, 0.5)], 0.20)])
+        # Soft gentle water-harp heal chime
+        sig = mix_at(0.45, [
+            (0.00, guzheng_pluck(440.0, 0.35, 0.28)),
+            (0.07, guzheng_pluck(587.33, 0.36, 0.30)),
+        ])
+        return add_reverb(sig, 0.25)
+
     if name == "kg_smite":
-        t = np.linspace(0.0, 0.28, int(sr * 0.28), endpoint=False)
-        crack = rng.normal(0.0, 0.35, len(t)) * np.exp(-t * 18.0)
-        return tone([(1100, 220, 0.6)], 0.28) + crack
+        # Crisp warm muffled thunder snap (low-passed, zero harsh static!)
+        t = np.linspace(0.0, 0.35, int(sr * 0.35), endpoint=False)
+        thump = np.sin(2.0 * np.pi * np.cumsum(np.linspace(190, 52, len(t))) / sr) * np.exp(-t * 11.0) * 0.48
+        sig = thump + soft_whoosh(0.35, 160, 900, 0.36)
+        return add_reverb(sig, 0.22)
+
     if name == "kg_execute":
-        return tone([(620, 140, 0.75), (310, 85, 0.45)], 0.30)
+        # Clean blade-draw whoosh + subtle low impact
+        sig = mix_at(0.38, [
+            (0.00, soft_whoosh(0.28, 320, 1450, 0.38)),
+            (0.04, temple_bell(164.81, 0.32, 0.34)),
+        ])
+        return add_reverb(sig, 0.20)
+
     if name == "kg_flash":
-        return tone([(700, 1500, 0.5), (1400, 2200, 0.25)], 0.18)
+        # Ultra-clean airy blink swish
+        return soft_whoosh(0.22, 350, 1600, 0.34)
+
     if name == "kg_turret_warn":
-        return np.concatenate([tone([(740, 740, 0.6)], 0.12), tone([(554, 554, 0.6)], 0.18)])
+        # Warm muted wooden/bronze alert knock (two gentle low notes)
+        sig = mix_at(0.55, [
+            (0.00, temple_bell(329.63, 0.26, 0.34)),
+            (0.16, temple_bell(261.63, 0.34, 0.34)),
+        ])
+        return add_reverb(sig, 0.25)
+
     if name == "kg_crystal_warn":
-        return np.concatenate([tone([(880, 880, 0.7)], 0.14), tone([(659, 659, 0.7)], 0.14), tone([(880, 880, 0.7)], 0.20)])
-    return tone([(440, 660, 0.5)], 0.2)
+        # Urgent yet warm bronze temple chime
+        sig = mix_at(0.68, [
+            (0.00, temple_bell(392.00, 0.25, 0.38)),
+            (0.15, temple_bell(329.63, 0.25, 0.36)),
+            (0.30, temple_bell(392.00, 0.35, 0.40)),
+        ])
+        return add_reverb(sig, 0.30)
+
+    return add_reverb(guzheng_pluck(440.0, 0.35, 0.30), 0.20)
 
 
 def save_sheet_and_fanim(roots: List[Path], rel_prefix: str, sheet: Image.Image, fanim: dict) -> Tuple[int, int]:

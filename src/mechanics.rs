@@ -192,13 +192,14 @@ impl Default for KingsGorgeMatchHook {
 }
 
 fn is_visible_sim(sim: &StableSim<'_>) -> bool {
-    match sim.sim_origin().and_then(|o| SimOriginKindV1::from_code(o.kind)) {
-        Some(SimOriginKindV1::ClientMatchView)
-        | Some(SimOriginKindV1::ClientSpectate)
-        | Some(SimOriginKindV1::ClientReplay) => true,
-        Some(SimOriginKindV1::ServerPresim) | Some(SimOriginKindV1::Tool) => false,
-        _ => true,
-    }
+    matches!(
+        sim.sim_origin().and_then(|o| SimOriginKindV1::from_code(o.kind)),
+        Some(
+            SimOriginKindV1::ClientMatchView
+                | SimOriginKindV1::ClientSpectate
+                | SimOriginKindV1::ClientReplay
+        )
+    )
 }
 
 impl StableMatchHook for KingsGorgeMatchHook {

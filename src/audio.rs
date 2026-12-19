@@ -53,7 +53,7 @@ pub fn play_event_audio(
     }
     if cfg.rules.sfx && !sfx_key.is_empty() {
         let asset = format!("asset/kings_gorge/sound/sfx/{sfx_key}");
-        let _ = ctx.play_sound(&asset, 0.80);
+        let _ = ctx.play_sound(&asset, 0.42);
     }
 }
 
@@ -61,6 +61,6 @@ pub fn play_event_audio(
 pub fn play_sfx_only(ctx: &mut StableClient<'_>, cfg: &KingsGorgeConfig, sfx_key: &str) {
     if cfg.rules.sfx && !sfx_key.is_empty() {
         let asset = format!("asset/kings_gorge/sound/sfx/{sfx_key}");
-        let _ = ctx.play_sound(&asset, 0.72);
+        let _ = ctx.play_sound(&asset, 0.32);
     }
 }

@@ -9,14 +9,27 @@
 use std::f32::consts::TAU;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use mod_api_stable::{SceneKindV1, StableClient, TextAlignXV1, TextAlignYV1};
+use mod_api_stable::{ClientSceneKindV1, SceneKindV1, StableClient, TextAlignXV1, TextAlignYV1};
 
 use crate::audio::{play_event_audio, play_sfx_only};
 use crate::config::{config_path, load_global_config};
 
+/// True ONLY while the player is actually viewing a live match battlefield (never on career Main/Office/Lineup/BanPick/Result!).
 #[inline]
 fn is_match_scene(ctx: &StableClient<'_>) -> bool {
-    matches!(ctx.scene_kind(), Some(SceneKindV1::InGame | SceneKindV1::GameTest))
+    match ctx.scene_kind() {
+        Some(SceneKindV1::GameTest | SceneKindV1::Exhibition) => true,
+        Some(SceneKindV1::InGame) => matches!(
+            ctx.client_scene_kind(),
+            Some(
+                ClientSceneKindV1::InGame
+                    | ClientSceneKindV1::Tutorial5v5
+                    | ClientSceneKindV1::TutorialMorgad
+                    | ClientSceneKindV1::TutorialSerpen
+            )
+        ),
+        _ => false,
+    }
 }
 use crate::map_data;
 use crate::state::{bus, BannerEvent, DragonPhase, RenderSnapshot, VfxEvent, VfxKind};
@@ -127,6 +140,13 @@ impl HudState {
             self.cached.active = false;
             self.active_banner = None;
             self.active_vfx.clear();
+            // Actively drain & discard any stale background-sim events so nothing leaks onto career/office screens!
+            if let Ok(mut b) = bus().lock() {
+                b.banners.clear();
+                b.pending_sfx.clear();
+                b.pending_vfx.clear();
+                b.render.active = false;
+            }
             return;
         }
 
@@ -192,8 +212,9 @@ impl HudState {
         if let Some((mw, mh)) = ctx.draw_map_size("Game") {
             if !WROTE_HUD_DIAG.swap(true, Ordering::Relaxed) {
                 let diag = format!(
-                    "scene={:?}, Game map_size=({mw:.1}, {mh:.1}), active_buffs={}\n",
+                    "scene={:?}, client_scene={:?}, Game map_size=({mw:.1}, {mh:.1}), active_buffs={}\n",
                     ctx.scene_kind(),
+                    ctx.client_scene_kind(),
                     self.cached.buff_visuals.len()
                 );
                 let p = config_path().with_file_name("hud_diag.txt");
