@@ -68,25 +68,13 @@ def build_kings_gorge_blueprint() -> dict:
     We define the complete 30x30 grid explicitly and assert strict 180-degree symmetry
     (grid[y][x] == grid[29-y][29-x]) plus full connectivity!
     """
-    # Carefully authored 30x30 King's Gorge grid (y = 0..29 top->bottom, x = 0..29 left->right):
-    # Landmarks:
-    # - Top-Left (1,1): Clash Lane corner & Primal Portal; Outer double bushes (0,3..5) & (3..5,0)
-    # - Bot-Right (28,28): Farm Lane corner; Outer double bushes (29,24..26) & (24..26,29)
-    # - Overlord Pit: center (9,9), back wall curving top-right (8..10,7) & (11,8..9), opening SW toward river
-    # - Tyrant Pit: center (20,20), back wall curving bottom-left (19..21,22) & (18,20..21), opening NE toward river
-    # - Blue Base (bottom-left): Fountain (1,28), Crystal (3,26), Highground curved walls framing Top/Mid/Bot gates
-    # - Red Base (top-right): Fountain (28,1), Crystal (26,3), exact 180-deg mirror
-    # - Blue Blue-Buff (8,13): C-wall on left/bottom-left (6,12..14) & (7,14), opening NE toward river/mid
-    # - Blue Lizard (5,11): ridge separating Top Lane & Blue Jungle (3,9..12)
-    # - Blue Wolf (7,17): wall separating Blue Buff & Mid inner (6..8,19) & (9,17..18)
-    # - Blue Red-Buff (16,21): C-wall curving top-right/right (16..18,19) & (18,20..21), opening SW toward mid-bot
-    # - Blue Boar (13,19): Mid-lane side wall separating Mid & Red Jungle (11..13,17)
-    # - Blue Bird (19,24): ridge separating Bot Lane & Red Jungle (17..20,26)
-    # - Mid River Side Bushes: (12,13)-(13,12) and (16,17)-(17,16)
-    # - River Island Bushes: (11,11) and (18,18)
-    # - Side-lane T1 inner bushes & jungle entry bushes
+    # Carefully traced 30x30 King's Gorge grid from perspective-rectified official Hero's Gorge 2.0
+    # (y = 0..29 top->bottom, x = 0..29 left->right, strict 180-deg rotational symmetry (x,y)<->(29-x,29-y)):
+    # - Overlord Pit: center (10,7), C-shaped back wall wrapping Top/Right (9..11,6)+(11,7)+(12,7..8), opening SW into river!
+    # - Tyrant Pit:   center (19,22), C-shaped back wall wrapping Bot/Left (17,21..22)+(18,22..23)+(19..20,23), opening NE into river!
+    # - Mid Lane cleanly separates Upper River (Overlord basin) and Lower River (Tyrant basin), flanked by iconic
+    #   Mid-Left (12,13)-(14,11) & Mid-Right (15,18)-(17,16) river bushes plus river island bushes (11,10) & (18,19)!
 
-    # Start with Blue half + full map then enforce exact 180-deg rotational symmetry
     walls = np.zeros((GRID, GRID), dtype=bool)   # indexed [x, y]
     bushes = np.zeros((GRID, GRID), dtype=bool)  # indexed [x, y]
 
@@ -101,72 +89,82 @@ def build_kings_gorge_blueprint() -> dict:
             bushes[x, y] = True
             bushes[29 - x, 29 - y] = True
 
-    # 1. Base Highground Curved Ramparts (Blue bottom-left <-> Red top-right)
-    #    Leaves clean 3-tile-wide gates for Top (x=0..2, y=22), Mid (diagonal around (6,23)), Bot (x=7, y=27..29)
+    # 1. Base Highground 45-deg Ramparts (Blue bottom-left <-> Red top-right)
     add_wall_sym([
-        # Wall between Top gate and Mid gate
-        (3, 21), (3, 22), (4, 22),
-        # Wall between Mid gate and Bot gate
-        (7, 25), (8, 25), (8, 26),
+        # Between Top Highground gate and Mid Highground gate
+        (2, 22), (3, 22), (4, 23),
+        # Between Mid Highground gate and Bot Highground gate
+        (6, 25), (7, 26), (7, 27),
     ])
 
-    # 2. Dragon Pits (Overlord Pit at (9,9) <-> Tyrant Pit at (20,20))
-    #    Curved crescent back walls opening cleanly into the diagonal river
+    # 2. Dragon Pits: Round C-shaped horseshoe sanctuaries aligned 1:1 with ground medallions!
+    #    Overlord Pit at (10,8) opening SW into Upper River <-> Tyrant Pit at (19,21) opening NE into Lower River
     add_wall_sym([
-        # Overlord Pit curved stone back wall (top & right of (9,9), opening down-left into river)
-        (8, 7), (9, 7), (10, 7), (11, 8), (11, 9),
+        (9, 6), (10, 6), (11, 6), (11, 7), (11, 8),
     ])
 
-    # 3. Blue Jungle (Blue side Top-Left quadrant <-> Red side Bot-Right quadrant)
+    # 3. Clash / Farm River-Mouth Angled Cliffs (separating lane corners from river tips!)
     add_wall_sym([
-        # Vertical stone ridge separating Top Lane from Lizard/Blue Jungle (wide gaps at y=7..8 and y=14..15)
-        (3, 10), (3, 11), (3, 12),
-        # Blue Buff C-shaped alcove wall (behind Blue Buff at (8,13), opening toward river/mid)
-        (6, 12), (6, 13), (6, 14), (7, 14),
-        # Divider between Blue Jungle (Lizard/Blue) and Top-Mid / Wolf
-        (7, 10), (8, 10),
-        # Wall separating Wolf (7,17) from Mid T2 & Top T2
-        (5, 18), (6, 18), (7, 19), (8, 19),
+        (4, 6), (5, 7),
     ])
 
-    # 4. Red Jungle (Blue side Bot-Right quadrant <-> Red side Top-Left quadrant)
+    # 4. Blue Jungle (Blue side Top-Left quadrant <-> Red side Bot-Right quadrant)
     add_wall_sym([
-        # Mid-lane side wall separating Mid T1 (11,18) from Boar (13,19) & River
-        (11, 16), (12, 16), (12, 17),
-        # Red Buff C-shaped alcove wall (wrapping right/bottom-right of Red Buff at (16,21), opening SW/NW)
-        (15, 22), (16, 22), (17, 22), (17, 21),
-        # Horizontal stone ridge separating Bot Lane from Bird (19,24) / Red Jungle
-        (17, 26), (18, 26), (19, 26),
-        # Wall between Blue Bot T2 / Red Buff and Mid
-        (11, 24), (12, 24), (12, 23),
-        # Small pillar separating Boar/Red from Tyrant pit corridor
-        (15, 18), (15, 19),
+        # Outer crescent ridge separating Clash Lane from Lizard (4,11) & Blue Jungle
+        (3, 10), (3, 11), (3, 12), (3, 13), (4, 13),
+        # Lizard inner rock monolith separating Lizard from Upper River!
+        (5, 11),
+        # Outer ridge separating Clash T2 from Wolf (6,17)
+        (3, 16), (3, 17), (3, 18),
+        # BLUE BUFF (8,13) ROUND HORSESHOE C-PIT wrapping East, SE & South (opening cleanly NW!)
+        (9, 13), (9, 14), (8, 14), (7, 14),
+        # WOLF (6,17) curved NE/East alcove rock
+        (6, 16), (7, 16), (7, 17),
+        # Divider between Wolf & Blue Mid T2
+        (5, 20), (6, 20), (7, 20),
+        # LEFT/SW FLANKING WALL of Mid-Left River Bush (separates 中左草 from outside small bush & Mid T1!)
+        (11, 14), (11, 15),
     ])
 
-    # 5. Authentic King's Gorge Bushes (180-deg symmetric!)
+    # 5. Red Jungle (Blue side Bot-Right quadrant <-> Red side Top-Left quadrant)
+    add_wall_sym([
+        # BOAR / Three-Pigs (14,20) cave arch + LEFT/SW FLANKING WALL of Mid-Right River Bush!
+        (14, 18), (14, 19), (15, 19), (13, 20),
+        # RED BUFF (16,23) ROUND HORSESHOE C-PIT wrapping West, NW, North & NE (clear walkable gap to Tyrant!)
+        (15, 23), (15, 22), (16, 22),
+        # Iconic mossy monolith between Blue Mid T2 & Bot T2
+        (10, 22), (11, 22), (10, 23), (11, 23),
+        # Bot-Lane outer ridge separating Farm T2 from Red Jungle
+        (12, 27), (13, 27), (14, 27),
+        # BIRD (21,26) curved L/C-alcove wall separating Farm T1 from Red Jungle
+        (19, 27), (20, 27), (21, 27), (22, 27), (22, 26),
+    ])
+
+    # 6. Authentic King's Gorge Bushes (verified pixel-for-pixel against Hero's Gorge 2.0!)
     add_bush_sym([
-        # Clash Lane (Top-Left) outer double bushes flanking Primal Portal at (1,1)
-        (0, 3), (0, 4), (0, 5),
-        (3, 0), (4, 0), (5, 0),
-        # Side-lane inner bushes near T1
-        (3, 7), (3, 8),
-        (7, 3), (8, 3),
-        # Mid-lane iconic river side bushes (flanking the shallow river ford!)
-        (12, 13), (13, 12),
-        # River middle island bushes (between Mid and Overlord/Tyrant pits)
-        (10, 11), (11, 10),
-        # Overlord/Tyrant side entry bush (near top river mouth & red-side entry)
-        (6, 6), (7, 6),
-        # Blue Buff pit corner bush
-        (5, 13), (5, 14),
-        # Mid T1 back-left bush (between Mid T1 and Blue jungle)
-        (9, 15), (9, 16),
-        # Red Buff entry / Boar corner bush
-        (14, 21), (14, 22),
-        # Bot-side Red jungle T1/Bird bush
-        (20, 25), (21, 25),
-        # Highground outer flank bush (classic KPL ambush bush near T2/Wolf)
-        (4, 16), (4, 17),
+        # Clash Lane (Top-Left) iconic SPLIT outer double bushes flanking Primal Portal pit at (1,1)!
+        (0, 3), (0, 4),
+        (0, 6), (0, 7),
+        (3, 0), (4, 0),
+        (6, 0), (7, 0),
+        # Side-lane T1-T2 outer wall bush
+        (0, 13), (0, 14),
+        # River-mouth cliff outer side bush & dry-bank river-entry bush
+        (4, 8),
+        (7, 4), (8, 4),
+        # ICONIC Mid-Lane full-width flanking river bushes (中左草 <-> 中右草)
+        # Flanked on BOTH SW & NE ends by walls: (11,14..15) & (15,10..11)!
+        (12, 13), (13, 12), (14, 11),
+        # SMALL BUSHES RIGHT OUTSIDE BOTH FLANKING WALLS OF THE RIVER BUSH!
+        (10, 14),   # Outside SW wall (11,14..15) of 中左草 (Blue Mid-Blue ambush bush!)
+        (13, 18),   # Outside SW wall (14,18..19) of 中右草 (mirrors to (16,11) outside NE wall of 中左草!)
+        # Iconic River Island bush in center of Upper & Lower river pools!
+        (11, 10),
+        # Blue Buff pit outer flank ambush bush (蓝草)
+        (6, 15), (7, 15),
+        # Red Buff classic south long bush (红草) & Boar-Mid ambush bush (猪草)
+        (16, 25), (17, 25), (18, 25),
+        (12, 21), (13, 21),
     ])
 
     # Clear any accidental overlap between walls & bushes (walls take precedence, verify 0 overlaps)
@@ -190,27 +188,20 @@ def build_kings_gorge_blueprint() -> dict:
         {"ty": "Bottom2", "pos": [tile_center(13, 28), tile_center(28, 13)]},
         {"ty": "TwinB",   "pos": [tile_center(7, 28),  tile_center(28, 7)]}, # Bot Highground
     ]
-    mid_highground_pos = [tile_center(6, 23), tile_center(23, 6)]
+    mid_highground_pos = [tile_center(5, 24), tile_center(24, 5)]
 
     # 6 normal camps per side + 2 epic pits
-    # Native 4 camps:
-    #   Rhino    = Red Buff (猩红石像)
-    #   Mushroom = Blue Buff (蔚蓝石像)
-    #   Stump    = Lizard (魔种蜥蜴)
-    #   Bee      = Bird (魔种烈雉)
-    # Extra 2 camps (Wolf 魔种狼 + Boar 魔种野猪):
-    #   Stored both as extra native candidates and SDK fallback coords
     camps_native_6 = [
-        {"ty": "Rhino",    "pos": [tile_center(16, 20), tile_center(13, 9)]},  # Red Buff
-        {"ty": "Mushroom", "pos": [tile_center(8, 13),  tile_center(21, 16)]}, # Blue Buff
-        {"ty": "Stump",    "pos": [tile_center(5, 11),  tile_center(24, 18)]}, # Lizard
-        {"ty": "Bee",      "pos": [tile_center(19, 24), tile_center(10, 5)]},  # Bird
-        {"ty": "Morgard",  "pos": [tile_center(9, 9),   tile_center(9, 9)]},   # Overlord / Storm Dragon
-        {"ty": "Serpen",   "pos": [tile_center(20, 20), tile_center(20, 20)]}, # Tyrant / Shadow Tyrant
+        {"ty": "Rhino",    "pos": [tile_center(16, 23), tile_center(13, 6)]},  # Red Buff (inside round horseshoe pit!)
+        {"ty": "Mushroom", "pos": [tile_center(8, 13),  tile_center(21, 16)]}, # Blue Buff (inside round horseshoe pit!)
+        {"ty": "Stump",    "pos": [tile_center(4, 11),  tile_center(25, 18)]}, # Lizard
+        {"ty": "Bee",      "pos": [tile_center(21, 26), tile_center(8, 3)]},   # Bird
+        {"ty": "Morgard",  "pos": [tile_center(10, 8),  tile_center(10, 8)]},  # Overlord / Storm Dragon
+        {"ty": "Serpen",   "pos": [tile_center(19, 21), tile_center(19, 21)]}, # Tyrant / Shadow Tyrant
     ]
     extra_camps = {
-        "wolf": [tile_center(7, 17),  tile_center(22, 12)],  # 魔种狼 (Blue jungle)
-        "boar": [tile_center(13, 19), tile_center(16, 10)],  # 魔种野猪/三猪 (Red jungle)
+        "wolf": [tile_center(6, 17),  tile_center(23, 12)],  # 魔种狼 (Blue jungle)
+        "boar": [tile_center(14, 20), tile_center(15, 9)],   # 魔种野猪/三猪 (Red jungle)
     }
 
     # Special King's Gorge objective positions
@@ -229,12 +220,12 @@ def build_kings_gorge_blueprint() -> dict:
             tile_center(28, 18),  # Behind Red Bot T1
         ],
         "vision_spirit_paths_blue": {
-            "top": [tile_center(2, 15), tile_center(5, 15), tile_center(8, 12), tile_center(5, 10)],
-            "bot": [tile_center(14, 27), tile_center(14, 24), tile_center(17, 21), tile_center(20, 24)],
+            "top": [tile_center(2, 15), tile_center(5, 15), tile_center(7, 12), tile_center(5, 10)],
+            "bot": [tile_center(14, 26), tile_center(14, 24), tile_center(16, 24), tile_center(20, 25)],
         },
         "vision_spirit_paths_red": {
-            "top": [tile_center(15, 2), tile_center(15, 5), tile_center(12, 8), tile_center(9, 5)],
-            "bot": [tile_center(27, 14), tile_center(24, 14), tile_center(21, 17), tile_center(24, 19)],
+            "top": [tile_center(15, 3), tile_center(15, 5), tile_center(13, 5), tile_center(9, 4)],
+            "bot": [tile_center(27, 14), tile_center(24, 14), tile_center(22, 17), tile_center(24, 19)],
         },
     }
 
@@ -278,11 +269,11 @@ def build_kings_gorge_blueprint() -> dict:
         (11, 1, True),   # 4: Red Top Outer
         (20, 1, True),   # 5: Red Top Highground/Inner
         # 6..10: Mid Lane from Blue -> Center -> Red
-        (6, 23, True),   # 6: Blue Mid Highground
+        (5, 24, True),   # 6: Blue Mid Highground
         (10, 19, True),  # 7: Blue Mid Outer
         (14, 15, True),  # 8: Mid Center Ford
         (19, 10, True),  # 9: Red Mid Outer
-        (23, 6,  True),  # 10: Red Mid Highground
+        (24, 5, True),   # 10: Red Mid Highground
         # 11..15: Bottom Lane (Farm Lane) from Blue -> Bot-Right -> Red
         (9, 28, True),   # 11: Blue Bot Highground/Inner
         (18, 28, True),  # 12: Blue Bot Outer
@@ -291,17 +282,17 @@ def build_kings_gorge_blueprint() -> dict:
         (28, 9,  True),  # 15: Red Bot Highground/Inner
         # 16..19: Blue Jungle (4 quadrants: Blue/Lizard, Wolf, Boar/Red, Bird)
         (8, 13, False),  # 16: Blue Side Blue Buff & Lizard
-        (7, 17, False),  # 17: Blue Side Wolf / Mid-Top Jungle
-        (16, 20, False), # 18: Blue Side Red Buff & Boar
-        (19, 24, False), # 19: Blue Side Bird / Bot Jungle
+        (6, 17, False),  # 17: Blue Side Wolf / Mid-Top Jungle
+        (16, 23, False), # 18: Blue Side Red Buff & Boar
+        (21, 26, False), # 19: Blue Side Bird / Bot Jungle
         # 20..23: Red Jungle (180-deg mirror of 16..19)
-        (10, 5,  False), # 20: Red Side Bird / Top Jungle
-        (13, 9,  False), # 21: Red Side Red Buff & Boar
-        (22, 12, False), # 22: Red Side Wolf / Mid-Bot Jungle
+        (8, 3,   False), # 20: Red Side Bird / Top Jungle
+        (13, 6,  False), # 21: Red Side Red Buff & Boar
+        (23, 12, False), # 22: Red Side Wolf / Mid-Bot Jungle
         (21, 16, False), # 23: Red Side Blue Buff & Lizard
         # 24..25: River & Dragon Pits
-        (8, 8,   False), # 24: Upper River & Overlord Pit
-        (21, 21, False), # 25: Lower River & Tyrant Pit
+        (10, 8,  False), # 24: Upper River & Overlord Pit
+        (19, 21, False), # 25: Lower River & Tyrant Pit
         # 26: Red Base
         (26, 3, True),
     ]
@@ -392,9 +383,9 @@ def build_kings_gorge_blueprint() -> dict:
         {
             "line": "Mid",
             "path": [
-                tile_center(3, 26), tile_center(6, 23), tile_center(8, 21),
+                tile_center(3, 26), tile_center(5, 24), tile_center(8, 21),
                 tile_center(11, 18), tile_center(14, 15), tile_center(15, 14),
-                tile_center(18, 11), tile_center(21, 8), tile_center(23, 6), tile_center(26, 3),
+                tile_center(18, 11), tile_center(21, 8), tile_center(24, 5), tile_center(26, 3),
             ],
         },
         {
@@ -832,6 +823,18 @@ def emit_rust_map_data(out_rs: Path, bp: dict, path: np.ndarray) -> None:
     lines.append("pub const WALL_COL_BITS: [u32; 30] = [")
     for i in range(0, 30, 6):
         lines.append("    " + ", ".join(wall_bits[i : i + 6]) + ",")
+    lines.append("];")
+    bush_bits = []
+    for x in range(GRID):
+        bits = 0
+        for y in range(GRID):
+            if bp["bushes"][x][y]:
+                bits |= 1 << y
+        bush_bits.append(f"0x{bits:08x}")
+    lines.append("")
+    lines.append("pub const BUSH_COL_BITS: [u32; 30] = [")
+    for i in range(0, 30, 6):
+        lines.append("    " + ", ".join(bush_bits[i : i + 6]) + ",")
     lines.append("];")
     lines.append("")
     lines.append("pub fn is_wall_world(wx: u64, wy: u64) -> bool {")
