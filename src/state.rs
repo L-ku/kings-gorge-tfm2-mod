@@ -136,10 +136,28 @@ impl Default for RenderSnapshot {
     }
 }
 
+/// Compact snapshot of one alive champion captured ONCE every 12 ticks in `mechanics.rs`
+/// and shared across all 10 `KingsGorgePlayerAi` instances with ZERO redundant FFI calls!
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ChampSnap {
+    pub player_id: u16,
+    pub entity_id: usize,
+    pub team: u8,
+    pub lane_code: u8,
+    pub level: u8,
+    pub x: u64,
+    pub y: u64,
+    pub hp: usize,
+    pub mhp: usize,
+    pub cc: u16,
+}
+
 /// Live targets exposed in O(1) to `StablePlayerAi` so heroes actively fight & contest every custom unit!
 #[derive(Clone, Copy, Debug)]
 pub struct AiObjectives {
     pub match_tick: usize,
+    pub champs: [ChampSnap; 10],
+    pub champ_count: u8,
     pub mid_hg_id: [usize; 2],       // [blue_mid_hg, red_mid_hg], usize::MAX if dead/native
     pub mid_hg_alive: [bool; 2],
     pub wolf_id: [usize; 2],         // [blue_wolf, red_wolf]
@@ -165,6 +183,8 @@ impl Default for AiObjectives {
     fn default() -> Self {
         Self {
             match_tick: 0,
+            champs: [ChampSnap::default(); 10],
+            champ_count: 0,
             mid_hg_id: [usize::MAX; 2],
             mid_hg_alive: [false; 2],
             wolf_id: [usize::MAX; 2],

@@ -117,6 +117,7 @@ mod tests {
     #[test]
     fn pace_scaling_matches_standard_and_fast_presets() {
         let mut cfg = KingsGorgeConfig::default();
+        cfg.rules.pace = PacePreset::Standard;
         assert_eq!(cfg.sec_to_ticks(240), 14_400);  // 4:00
         assert_eq!(cfg.sec_to_ticks(600), 36_000);  // 10:00
         assert_eq!(cfg.sec_to_ticks(1200), 72_000); // 20:00

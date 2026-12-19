@@ -1,14 +1,14 @@
 //! King's Gorge `StablePlayerAi`: guarantees heroes genuinely fight, farm, contest objectives,
 //! rotate through Primal Portal, pick up T1 Heal Packs, and cast all 10 Summoner Spells cleanly
-//! — with zero wall-stuck jitter, strict PvP/survival preemption, and ultra-low CPU overhead during
-//! multi-threaded career day-advances.
+//! — with ZERO per-tick champion FFI loops!
 //!
 //! Performance design:
-//! - Caches `KingsGorgeConfig` by `config_generation()` (ZERO `RwLock` / clone per tick).
-//! - Reads THIS match's isolated `SimSlot` (ZERO global `SharedBus` mutex contention!).
-//! - Idle players run staggered 7.5 Hz (`% 8 == 0`) decision ticks (7/8 ticks exit in ~2 ns).
-//! - Active task players cache their movement/combat `InputV1` between 10 Hz refreshes (ZERO jitter).
-//! - Jungler Smite checks AT MOST 12 pre-cached monster IDs in O(1) (NEVER scans `0..entity_count()`!).
+//! - Idle players run staggered 5 Hz (`12`-tick) decision cadence (11/12 ticks exit in ~2 ns!).
+//! - Reads all 10 champions' `(id, team, lane, level, x, y, hp, mhp, cc)` directly from the
+//!   per-simulation `SimSlot::ai_obj.champs` snapshot captured ONCE by `mechanics.rs` — ZERO
+//!   `sim.champion_count()` / `sim.get_entity()` / `sim.get_player()` loops per player!
+//! - 8 of 10 Summoner Spells + PvP preemption + lower-map roam checks run 100% in L1 CPU cache
+//!   with ZERO FFI calls into `StableSim`!
 
 use std::sync::Arc;
 
@@ -21,7 +21,8 @@ use crate::config::{
 };
 use crate::map_data;
 use crate::state::{
-    get_sim_bridge, queue_spell_cast_in, sim_key, AiObjectives, SimKey, SimSlot, SpellCastRequest,
+    get_sim_bridge, queue_spell_cast_in, sim_key, AiObjectives, ChampSnap, SimKey, SimSlot,
+    SpellCastRequest,
 };
 use crate::summoner::dist_sq_pos;
 
@@ -114,7 +115,6 @@ impl StablePlayerAi for KingsGorgePlayerAi {
     ) -> Option<InputV1> {
         let tick = ctx.tick();
         if tick < self.last_seen_tick {
-            // Fresh match started on a reused AI instance: reset all per-match state cleanly!
             self.task = AiTask::None;
             self.task_start_tick = 0;
             self.task_cooldown_until = 0;
@@ -127,30 +127,25 @@ impl StablePlayerAi for KingsGorgePlayerAi {
         }
         self.last_seen_tick = tick;
 
-        // Non-5v5 matches (1v1/3v3/DeathMatch) exit in 1 branch after tick 0!
+        // Non-5v5 matches (1v1/3v3/DeathMatch) exit immediately!
         if self.is_5v5 == Some(false) {
             return None;
         }
 
-        let player_id = ctx.player_id();
-
         // ULTRA-FAST STAGGERED CADENCE:
-        // - When idle: think at 7.5 Hz (7/8 ticks exit in ~2 ns with ZERO FFI calls & ZERO locks!).
-        // - When walking on a task: reuse smooth `cached_input` for 6 ticks (10 Hz refresh).
-        // - When actively casting/attacking in range: 30 Hz refresh (2 ticks) so skills never stall!
+        // - Idle: 5 Hz (`12` ticks -> 11/12 ticks exit in ~2 ns with ZERO FFI calls & ZERO locks!)
+        // - Walking on task: reuse smooth `cached_input` for 6 ticks (10 Hz)
+        // - Actively attacking in range: 20 Hz (3 ticks)
         if tick < self.rethink_at_tick {
             return if self.task == AiTask::None { None } else { self.cached_input };
         }
-        // Default next idle cadence (staggered by player_id so all 10 heroes don't spike on the same tick)
-        self.rethink_at_tick = tick + 8 - ((tick + player_id) % 8).min(7);
 
+        let player_id = ctx.player_id();
+        self.rethink_at_tick = tick + 12 - ((tick + player_id) % 12).min(11);
         self.ensure_cfg();
-        let team = ctx.team();
-        let lane = ctx.lane();
-        let hp_pct = ctx.hp_ratio_percent().unwrap_or(100);
 
-        // Resolve THIS match's isolated per-sim `SimSlot` (ZERO global mutex!)
-        let (bridge, obj, self_id, sx, sy, self_cc, nearest_enemy_champ, nearby_enemy_count) = {
+        // Resolve THIS match's isolated per-sim `SimSlot` ONCE per match (cached in `self.cached_bridge`!)
+        if self.is_5v5.is_none() || self.cached_bridge.is_none() {
             let Some(sim) = ctx.sim() else { return None };
             if self.is_5v5.is_none() {
                 let ok = sim.player_count() == 10;
@@ -159,84 +154,67 @@ impl StablePlayerAi for KingsGorgePlayerAi {
                     return None;
                 }
             }
-
             let key = sim_key(&sim);
-            if self.cached_sim_key != Some(key) || self.cached_bridge.is_none() {
-                self.cached_sim_key = Some(key);
-                self.cached_bridge = get_sim_bridge(key);
-            }
-            let Some(bridge) = self.cached_bridge.clone() else {
-                return None;
-            };
-            let obj = match bridge.inner.lock() {
-                Ok(b) => b.ai_obj,
-                Err(_) => return None,
-            };
-            if obj.match_tick == 0 && tick > 180 {
-                return None;
-            }
-
-            let Some(pl) = sim.get_player(player_id) else { return None };
-            let Some(me) = pl.champion() else { return None };
-            if !me.is_alive() {
-                self.task = AiTask::None;
-                self.cached_input = None;
-                return None;
-            }
-            let sid = me.id();
-            let (x, y) = me.pos();
-            let cc = me.cc_count();
-            let (hp, mhp) = me.hp();
-
-            let mut best_enemy: Option<(usize, u64, u64, u64, usize, usize)> = None;
-            let mut enemy_cnt = 0usize;
-            let mut low_ally_pct = 100usize;
-            let c_cnt = sim.champion_count();
-            for i in 0..c_cnt {
-                let cid = sim.champion_id_at(i);
-                if let Some(e) = sim.get_entity(cid) {
-                    if !e.is_alive() {
-                        continue;
-                    }
-                    let (ex, ey) = e.pos();
-                    let d2 = dist_sq_pos(x, y, ex, ey);
-                    if e.team() != team {
-                        if d2 <= 130_000u64 * 130_000u64 {
-                            enemy_cnt += 1;
-                        }
-                        if best_enemy.map_or(true, |b| d2 < b.1) {
-                            let (ehp, emhp) = e.hp();
-                            best_enemy = Some((cid, d2, ex, ey, ehp, emhp));
-                        }
-                    } else if cid != sid && d2 <= 125_000u64 * 125_000u64 {
-                        let (ahp, amhp) = e.hp();
-                        if amhp > 0 {
-                            low_ally_pct = low_ally_pct.min(ahp * 100 / amhp);
-                        }
-                    }
-                }
-            }
-
-            // Evaluate Summoner Spell cast trigger (O(1) Smite via pre-cached `obj.smite_targets`!)
-            if self.cached_cfg.summoner.enabled
-                && player_id < 10
-                && tick >= obj.player_spell_ready_tick[player_id]
-            {
-                let spell = SummonerSpell::from_u8(obj.player_spell[player_id]);
-                evaluate_summoner_spell(
-                    &sim, &bridge, player_id, sid, team, (x, y), hp, mhp, cc,
-                    best_enemy, enemy_cnt, low_ally_pct, spell, &obj,
-                );
-            }
-
-            (bridge, obj, sid, x, y, cc, best_enemy, enemy_cnt)
+            self.cached_sim_key = Some(key);
+            self.cached_bridge = get_sim_bridge(key);
+        }
+        let Some(bridge) = self.cached_bridge.clone() else {
+            return None;
         };
-        let _ = (bridge, self_id);
+        let obj = match bridge.inner.lock() {
+            Ok(b) => b.ai_obj,
+            Err(_) => return None,
+        };
+        if obj.match_tick == 0 && tick > 180 {
+            return None;
+        }
+
+        // Read self & ALL 9 other champions PURELY FROM L1 CACHE (`obj.champs`) — ZERO FFI CALLS!!
+        let n = (obj.champ_count as usize).min(10);
+        let Some(me) = obj.champs[..n].iter().find(|c| c.player_id as usize == player_id).copied() else {
+            self.task = AiTask::None;
+            self.cached_input = None;
+            return None;
+        };
+
+        let team = me.team as usize;
+        let lane = LaneV1::from_code(me.lane_code as u32);
+        let (sx, sy) = (me.x, me.y);
+        let hp_pct = if me.mhp > 0 { me.hp * 100 / me.mhp } else { 100 };
+
+        let mut nearest_enemy_champ: Option<(usize, u64, u64, u64, usize, usize)> = None;
+        let mut nearby_enemy_count = 0usize;
+        let mut low_ally_pct = 100usize;
+        for c in &obj.champs[..n] {
+            let d2 = dist_sq_pos(sx, sy, c.x, c.y);
+            if c.team != me.team {
+                if d2 <= 130_000u64 * 130_000u64 {
+                    nearby_enemy_count += 1;
+                }
+                if nearest_enemy_champ.map_or(true, |b| d2 < b.1) {
+                    nearest_enemy_champ = Some((c.entity_id, d2, c.x, c.y, c.hp, c.mhp));
+                }
+            } else if c.entity_id != me.entity_id && d2 <= 125_000u64 * 125_000u64 && c.mhp > 0 {
+                low_ally_pct = low_ally_pct.min(c.hp * 100 / c.mhp);
+            }
+        }
+
+        // Evaluate Summoner Spell cast trigger (8/10 spells use ZERO FFI calls; Smite checks <=12 cached IDs!)
+        if self.cached_cfg.summoner.enabled
+            && player_id < 10
+            && tick >= obj.player_spell_ready_tick[player_id]
+        {
+            let spell = SummonerSpell::from_u8(obj.player_spell[player_id]);
+            evaluate_summoner_spell(
+                ctx, &bridge, player_id, &me, hp_pct,
+                nearest_enemy_champ, nearby_enemy_count, low_ally_pct, spell, &obj,
+            );
+        }
 
         // ------------------------------------------------------------------
         // ANTI-JANK SAFEGUARD 1: Hard CC or close PvP combat ALWAYS yields to native AI!
         // ------------------------------------------------------------------
-        if self_cc > 0 {
+        if me.cc > 0 {
             self.task = AiTask::None;
             self.cached_input = None;
             return None;
@@ -285,42 +263,42 @@ impl StablePlayerAi for KingsGorgePlayerAi {
         }
 
         // ------------------------------------------------------------------
-        // ANTI-JANK SAFEGUARD 3: Late-game Buff Handoff (10m+ share Blue to Mid / Red to Bot)
+        // ANTI-JANK SAFEGUARD 3: Late-game Buff Handoff (share Blue to Mid / Red to Bot)
         // ------------------------------------------------------------------
         if obj.share_buff_active && lane == Some(LaneV1::Jungle) {
             let my_blue = if team == 0 { map_data::BLUE_BUFF_BLUE } else { map_data::BLUE_BUFF_RED };
             let my_red = if team == 0 { map_data::RED_BUFF_BLUE } else { map_data::RED_BUFF_RED };
             let near_blue = dist_sq_pos(sx, sy, my_blue.0, my_blue.1) <= 75_000u64 * 75_000u64;
             let near_red = dist_sq_pos(sx, sy, my_red.0, my_red.1) <= 75_000u64 * 75_000u64;
-            if near_blue || near_red {
-                if let Some(sim) = ctx.sim() {
-                    if near_blue
-                        && has_nearby_lane_ally(&sim, team, LaneV1::Mid, my_blue, 140_000)
-                        && has_low_hp_camp_near(&sim, &obj, my_blue, 35)
-                    {
-                        let away = map_data::next_waypoint(sx, sy, map_data::OVERLORD_POS.0, map_data::OVERLORD_POS.1);
-                        let inp = InputV1::move_to(away.0, away.1);
-                        self.cached_input = Some(inp);
-                        return Some(inp);
-                    }
-                    if near_red
-                        && has_nearby_lane_ally(&sim, team, LaneV1::Bottom, my_red, 140_000)
-                        && has_low_hp_camp_near(&sim, &obj, my_red, 35)
-                    {
-                        let away = map_data::next_waypoint(sx, sy, map_data::TYRANT_POS.0, map_data::TYRANT_POS.1);
-                        let inp = InputV1::move_to(away.0, away.1);
-                        self.cached_input = Some(inp);
-                        return Some(inp);
-                    }
-                }
+            if near_blue
+                && has_nearby_lane_ally_cached(&obj.champs[..n], me.team, LaneV1::Mid, my_blue, 140_000)
+                && ctx.sim().is_some_and(|s| has_low_hp_camp_near(&s, &obj, my_blue, 35))
+            {
+                let away = map_data::next_waypoint(sx, sy, map_data::OVERLORD_POS.0, map_data::OVERLORD_POS.1);
+                let inp = InputV1::move_to(away.0, away.1);
+                self.cached_input = Some(inp);
+                self.rethink_at_tick = tick + 6;
+                return Some(inp);
+            }
+            if near_red
+                && has_nearby_lane_ally_cached(&obj.champs[..n], me.team, LaneV1::Bottom, my_red, 140_000)
+                && ctx.sim().is_some_and(|s| has_low_hp_camp_near(&s, &obj, my_red, 35))
+            {
+                let away = map_data::next_waypoint(sx, sy, map_data::TYRANT_POS.0, map_data::TYRANT_POS.1);
+                let inp = InputV1::move_to(away.0, away.1);
+                self.cached_input = Some(inp);
+                self.rethink_at_tick = tick + 6;
+                return Some(inp);
             }
         }
 
         // ------------------------------------------------------------------
-        // TASK SELECTION (only when idle & off cooldown; honors Hysteresis commit window!)
+        // TASK SELECTION (only when idle & off cooldown!)
         // ------------------------------------------------------------------
         if self.task == AiTask::None && tick >= self.task_cooldown_until {
-            self.task = pick_best_task(ctx, &self.cached_cfg, &obj, team, lane, (sx, sy), hp_pct, tick);
+            self.task = pick_best_task(
+                ctx, &self.cached_cfg, &obj, &obj.champs[..n], team, lane, (sx, sy), hp_pct, tick,
+            );
             if self.task != AiTask::None {
                 self.task_start_tick = tick;
                 self.last_check_tick = tick;
@@ -372,7 +350,6 @@ impl StablePlayerAi for KingsGorgePlayerAi {
                     };
                     let _ = (x, y);
 
-                    // Only probe `is_valid_input` when within plausible attack/skill range (saves 5 FFI calls while walking!)
                     let d2 = dist_sq_pos(sx, sy, tx, ty);
                     let mut chosen = None;
                     if d2 <= 135_000u64 * 135_000u64 {
@@ -401,9 +378,9 @@ impl StablePlayerAi for KingsGorgePlayerAi {
         };
 
         self.rethink_at_tick = if self.task == AiTask::None {
-            tick + 8
+            tick + 12
         } else if in_combat_range {
-            tick + 2
+            tick + 3
         } else {
             tick + 6
         };
@@ -412,10 +389,12 @@ impl StablePlayerAi for KingsGorgePlayerAi {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn pick_best_task(
     ctx: &mut StableAiContext<'_>,
     cfg: &KingsGorgeConfig,
     obj: &AiObjectives,
+    champs: &[ChampSnap],
     team: usize,
     lane: Option<LaneV1>,
     (sx, sy): (u64, u64),
@@ -437,7 +416,7 @@ fn pick_best_task(
         }
     }
 
-    // 2. T1 Heal Pack pickup when hurt (25%..72% HP) and close to own lane's ready heal pack
+    // 2. T1 Heal Pack pickup when hurt (25%..72% HP)
     if cfg.rules.tower_rules_and_heal && (25..=72).contains(&hp_pct) {
         let packs = if team == 0 { &map_data::HEAL_PACKS_BLUE } else { &map_data::HEAL_PACKS_RED };
         let base_idx = team * 3;
@@ -510,7 +489,7 @@ fn pick_best_task(
             let (px, py) = map_data::PRIMAL_PORTAL_POS;
             if dist_sq_pos(sx, sy, px, py) <= portal_range * portal_range {
                 let want_roam = cfg.tactics.portal_aggression == AggressionLevel::High
-                    || ctx.sim().is_some_and(|sim| has_lower_map_action(&sim, team));
+                    || has_lower_map_action_cached(champs, team as u8);
                 if want_roam {
                     return AiTask::WalkToPoint { x: px, y: py, kind: TaskKind::PrimalPortal };
                 }
@@ -518,7 +497,7 @@ fn pick_best_task(
         }
     }
 
-    // 5. Farm Lane Red Falcon contest (Bot / Support / Jungle)
+    // 5. Farm Lane Red Falcon contest
     if cfg.rules.red_falcon
         && matches!(lane, Some(LaneV1::Bottom) | Some(LaneV1::Support) | Some(LaneV1::Jungle))
         && hp_pct >= 48
@@ -550,49 +529,49 @@ fn pick_best_task(
 
 #[allow(clippy::too_many_arguments)]
 fn evaluate_summoner_spell(
-    sim: &mod_api_stable::StableSim<'_>,
+    ctx: &mut StableAiContext<'_>,
     bridge: &SimSlot,
     player_id: usize,
-    caster_entity: usize,
-    team: usize,
-    (sx, sy): (u64, u64),
-    hp: usize,
-    max_hp: usize,
-    cc_count: usize,
+    me: &ChampSnap,
+    hp_pct: usize,
     nearest_enemy: Option<(usize, u64, u64, u64, usize, usize)>,
     nearby_enemy_cnt: usize,
     low_ally_pct: usize,
     spell: SummonerSpell,
     obj: &AiObjectives,
 ) {
-    let hp_pct = if max_hp > 0 { hp * 100 / max_hp } else { 100 };
+    let caster_entity = me.entity_id;
+    let team = me.team as usize;
+    let (sx, sy) = (me.x, me.y);
 
     match spell {
         SummonerSpell::Smite => {
-            // O(1) Smite check against pre-cached live monster IDs (max 12) — NEVER scans `0..entity_count()`!
-            let level = sim.get_entity(caster_entity).map_or(1, |e| e.level().max(1));
-            let smite_dmg = 850 + level * 125;
+            let smite_dmg = 850 + (me.level.max(1) as usize) * 125;
             let count = (obj.smite_target_count as usize).min(obj.smite_targets.len());
-            for &eid in &obj.smite_targets[..count] {
-                if eid == usize::MAX {
-                    continue;
-                }
-                if let Some(e) = sim.get_entity(eid) {
-                    if !e.is_alive() || e.team() == team {
-                        continue;
-                    }
-                    let (ex, ey) = e.pos();
-                    if dist_sq_pos(sx, sy, ex, ey) <= 115_000u64 * 115_000u64 {
-                        let (ehp, _) = e.hp();
-                        if ehp > 0 && ehp <= smite_dmg {
-                            queue_spell_cast_in(
-                                bridge,
-                                SpellCastRequest {
-                                    player_id, caster_entity, spell,
-                                    target_entity: Some(eid), target_pos: (ex, ey),
-                                },
-                            );
-                            return;
+            if count > 0 {
+                if let Some(sim) = ctx.sim() {
+                    for &eid in &obj.smite_targets[..count] {
+                        if eid == usize::MAX {
+                            continue;
+                        }
+                        if let Some(e) = sim.get_entity(eid) {
+                            if !e.is_alive() || e.team() == team {
+                                continue;
+                            }
+                            let (ex, ey) = e.pos();
+                            if dist_sq_pos(sx, sy, ex, ey) <= 115_000u64 * 115_000u64 {
+                                let (ehp, _) = e.hp();
+                                if ehp > 0 && ehp <= smite_dmg {
+                                    queue_spell_cast_in(
+                                        bridge,
+                                        SpellCastRequest {
+                                            player_id, caster_entity, spell,
+                                            target_entity: Some(eid), target_pos: (ex, ey),
+                                        },
+                                    );
+                                    return;
+                                }
+                            }
                         }
                     }
                 }
@@ -654,7 +633,7 @@ fn evaluate_summoner_spell(
             }
         }
         SummonerSpell::Purify => {
-            if cc_count > 0 && (hp_pct <= 75 || nearby_enemy_cnt >= 1) {
+            if me.cc > 0 && (hp_pct <= 75 || nearby_enemy_cnt >= 1) {
                 queue_spell_cast_in(
                     bridge,
                     SpellCastRequest {
@@ -710,19 +689,21 @@ fn evaluate_summoner_spell(
         }
         SummonerSpell::Disrupt => {
             if nearby_enemy_cnt >= 1 {
-                let tc = sim.tower_count();
-                for i in 0..tc {
-                    let tid = sim.tower_id_at(i);
-                    if let Some(t) = sim.get_entity(tid) {
-                        if t.is_alive() && dist_sq_pos(sx, sy, t.pos().0, t.pos().1) <= 155_000u64 * 155_000u64 {
-                            queue_spell_cast_in(
-                                bridge,
-                                SpellCastRequest {
-                                    player_id, caster_entity, spell,
-                                    target_entity: Some(tid), target_pos: t.pos(),
-                                },
-                            );
-                            return;
+                if let Some(sim) = ctx.sim() {
+                    let tc = sim.tower_count();
+                    for i in 0..tc {
+                        let tid = sim.tower_id_at(i);
+                        if let Some(t) = sim.get_entity(tid) {
+                            if t.is_alive() && dist_sq_pos(sx, sy, t.pos().0, t.pos().1) <= 155_000u64 * 155_000u64 {
+                                queue_spell_cast_in(
+                                    bridge,
+                                    SpellCastRequest {
+                                        player_id, caster_entity, spell,
+                                        target_entity: Some(tid), target_pos: t.pos(),
+                                    },
+                                );
+                                return;
+                            }
                         }
                     }
                 }
@@ -744,6 +725,7 @@ fn evaluate_summoner_spell(
     }
 }
 
+#[inline]
 fn is_any_ally_heal_ready(obj: &AiObjectives, team: usize, (hx, hy): (u64, u64)) -> bool {
     let packs = if team == 0 { &map_data::HEAL_PACKS_BLUE } else { &map_data::HEAL_PACKS_RED };
     for i in 0..3 {
@@ -754,43 +736,30 @@ fn is_any_ally_heal_ready(obj: &AiObjectives, team: usize, (hx, hy): (u64, u64))
     false
 }
 
-fn has_lower_map_action(sim: &mod_api_stable::StableSim<'_>, team: usize) -> bool {
+#[inline]
+fn has_lower_map_action_cached(champs: &[ChampSnap], team: u8) -> bool {
     let mut enemies_bot = 0usize;
-    let cnt = sim.champion_count();
-    for i in 0..cnt {
-        let cid = sim.champion_id_at(i);
-        if let Some(e) = sim.get_entity(cid) {
-            if e.is_alive() && e.team() != team {
-                let (x, y) = e.pos();
-                if x + y >= 1_050_000 {
-                    enemies_bot += 1;
-                }
-            }
+    for c in champs {
+        if c.team != team && c.x + c.y >= 1_050_000 {
+            enemies_bot += 1;
         }
     }
     enemies_bot >= 2
 }
 
-fn has_nearby_lane_ally(
-    sim: &mod_api_stable::StableSim<'_>,
-    team: usize,
+#[inline]
+fn has_nearby_lane_ally_cached(
+    champs: &[ChampSnap],
+    team: u8,
     want_lane: LaneV1,
     center: (u64, u64),
     radius: u64,
 ) -> bool {
     let r2 = radius * radius;
-    for i in 0..sim.player_count() {
-        if let Some(p) = sim.player_at(i) {
-            if p.team() == team && p.lane() == Some(want_lane) {
-                if let Some(c) = p.champion() {
-                    if c.is_alive() && dist_sq_pos(c.pos().0, c.pos().1, center.0, center.1) <= r2 {
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-    false
+    let code = want_lane.code() as u8;
+    champs.iter().any(|c| {
+        c.team == team && c.lane_code == code && dist_sq_pos(c.x, c.y, center.0, center.1) <= r2
+    })
 }
 
 /// O(1) buff-camp HP check using pre-cached `obj.smite_targets` (NEVER scans all entities!).

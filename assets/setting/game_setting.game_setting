@@ -155,7 +155,7 @@
     "stat": {
       "attack": 30,
       "magic_power": 0,
-      "hp": 1100,
+      "hp": 750,
       "defence": 10,
       "magic_resistance": 0,
       "move_speed": 800,
@@ -189,14 +189,14 @@
     "exp": 60,
     "gold": 50,
     "growth_gold": 10,
-    "respawn_tick": 5400,
-    "first_spawn_tick": 1800
+    "respawn_tick": 2700,
+    "first_spawn_tick": 600
   },
   "mushroom_jungle": {
     "stat": {
-      "attack": 20,
+      "attack": 24,
       "magic_power": 0,
-      "hp": 1100,
+      "hp": 650,
       "defence": 10,
       "magic_resistance": 0,
       "move_speed": 800,
@@ -230,8 +230,8 @@
     "exp": 60,
     "gold": 50,
     "growth_gold": 10,
-    "respawn_tick": 5400,
-    "first_spawn_tick": 1800
+    "respawn_tick": 2700,
+    "first_spawn_tick": 600
   },
   "tree_jungle": {
     "stat": {
@@ -271,8 +271,8 @@
     "exp": 60,
     "gold": 50,
     "growth_gold": 10,
-    "respawn_tick": 4200,
-    "first_spawn_tick": 1800
+    "respawn_tick": 2400,
+    "first_spawn_tick": 600
   },
   "bee_jungle": {
     "stat": {
@@ -312,15 +312,15 @@
     "exp": 20,
     "gold": 15,
     "growth_gold": 4,
-    "respawn_tick": 4200,
-    "first_spawn_tick": 1800
+    "respawn_tick": 2400,
+    "first_spawn_tick": 600
   },
   "epic_jungle": {
     "stat": {
       "attack": 150,
       "magic_power": 0,
-      "hp": 11500,
-      "defence": 150,
+      "hp": 9500,
+      "defence": 140,
       "magic_resistance": 150,
       "move_speed": 0,
       "hp_regen": 0,
@@ -353,14 +353,14 @@
     "exp": 80,
     "gold": 200,
     "growth_gold": 100,
-    "respawn_tick": 9000,
-    "first_spawn_tick": 14400
+    "respawn_tick": 7200,
+    "first_spawn_tick": 12000
   },
   "serpen_jungle": {
     "stat": {
       "attack": 50,
       "magic_power": 0,
-      "hp": 6800,
+      "hp": 5000,
       "defence": 60,
       "magic_resistance": 60,
       "move_speed": 0,
@@ -394,8 +394,8 @@
     "exp": 60,
     "gold": 50,
     "growth_gold": 10,
-    "respawn_tick": 9000,
-    "first_spawn_tick": 14400
+    "respawn_tick": 7200,
+    "first_spawn_tick": 7200
   },
   "epic_permanent_stat": {
     "name": "serpen_permanent_buff",
@@ -518,10 +518,10 @@
   "epic_minion_buff_range": 140000,
   "tower": {
     "stat": {
-      "attack": 580,
+      "attack": 600,
       "magic_power": 0,
-      "hp": 3600,
-      "defence": 85,
+      "hp": 2000,
+      "defence": 70,
       "magic_resistance": 0,
       "move_speed": 0,
       "hp_regen": 0,
@@ -689,10 +689,10 @@
   },
   "twin_tower": {
     "stat": {
-      "attack": 640,
+      "attack": 600,
       "magic_power": 0,
-      "hp": 4400,
-      "defence": 95,
+      "hp": 2200,
+      "defence": 75,
       "magic_resistance": 0,
       "move_speed": 0,
       "hp_regen": 0,
@@ -718,10 +718,10 @@
   },
   "nexus": {
     "stat": {
-      "attack": 500,
+      "attack": 400,
       "magic_power": 0,
-      "hp": 6000,
-      "defence": 100,
+      "hp": 2400,
+      "defence": 80,
       "magic_resistance": 0,
       "move_speed": 0,
       "hp_regen": 0,
@@ -733,8 +733,8 @@
   "tower_attack_disable_tick_2v2": 10800,
   "tower_attack_disable_tick_3v3": 14400,
   "minion_wave_setting": {
-    "start_tick": 600,
-    "tick_per_wave": 840,
+    "start_tick": 60,
+    "tick_per_wave": 660,
     "melee_count": 2,
     "range_count": 1,
     "tick_per_spawn": 30,

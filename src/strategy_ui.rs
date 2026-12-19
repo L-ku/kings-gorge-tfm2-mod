@@ -517,8 +517,8 @@ fn refresh_page_labels(ctx: &mut StableClient<'_>, cfg: &KingsGorgeConfig) {
 
     // Page 2
     let _ = ctx.ui_set_text(&format!("{KG_PAGES_PATH}.page2.pace_card.v"), match cfg.rules.pace {
-        PacePreset::Standard => "当前：王者标准时间轴（0:30 红蓝/红隼 · 1:00 空间之灵/血包 · 4:00 暴君主宰/弩车 · 10:00 暗影/炮车 · 20:00 风暴龙王）",
-        PacePreset::FastHalf => "当前：0.5x 速通预设（0:15 红蓝/红隼 · 0:30 空间之灵/血包 · 2:00 暴君主宰/弩车 · 5:00 暗影/炮车 · 10:00 风暴龙王）",
+        PacePreset::Standard => "当前：王者标准时间轴（4:00 塔保结束/弩车 · 10:00 暗影/炮车 · 20:00 风暴龙王）",
+        PacePreset::FastHalf => "当前：TFM2 原版适配节奏（默认推荐：0:10 开野 · 2:00 暴君/弩车 · 5:00 暗影/炮车 · 10:00 风暴龙王）",
     });
     let rule_rows = [
         ("红蓝 Buff 体系 (减CD/灼烧/转移)", cfg.rules.red_blue_buff),
