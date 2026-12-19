@@ -32,7 +32,7 @@ fn is_match_scene(ctx: &StableClient<'_>) -> bool {
     }
 }
 use crate::map_data;
-use crate::state::{bus, BannerEvent, DragonPhase, RenderSnapshot, VfxEvent, VfxKind};
+use crate::state::{bus, hud_has_data, mark_hud_data, BannerEvent, DragonPhase, RenderSnapshot, VfxEvent, VfxKind};
 
 static WROTE_HUD_DIAG: AtomicBool = AtomicBool::new(false);
 
@@ -140,12 +140,15 @@ impl HudState {
             self.cached.active = false;
             self.active_banner = None;
             self.active_vfx.clear();
-            // Actively drain & discard any stale background-sim events so nothing leaks onto career/office screens!
-            if let Ok(mut b) = bus().lock() {
-                b.banners.clear();
-                b.pending_sfx.clear();
-                b.pending_vfx.clear();
-                b.render.active = false;
+            // Actively drain & discard any stale events ONLY if the visible HUD bus actually received data!
+            if hud_has_data() {
+                if let Ok(mut b) = bus().lock() {
+                    b.banners.clear();
+                    b.pending_sfx.clear();
+                    b.pending_vfx.clear();
+                    b.render.active = false;
+                }
+                mark_hud_data(false);
             }
             return;
         }

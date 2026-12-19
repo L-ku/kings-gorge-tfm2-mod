@@ -273,4 +273,32 @@ mod tests {
         }
         assert!(max_cluster >= 10, "expected >=10 distinct bush clusters, got {max_cluster}");
     }
+
+    #[test]
+    fn per_sim_bridge_isolates_concurrent_matches() {
+        use std::sync::atomic::Ordering;
+        let k1 = state::SimKey { origin_kind: 1, match_id: 101, replay_id: u64::MAX, set_index: 0, seed: 0 };
+        let k2 = state::SimKey { origin_kind: 1, match_id: 102, replay_id: u64::MAX, set_index: 0, seed: 0 };
+        let s1 = state::register_sim_bridge(k1);
+        let s2 = state::register_sim_bridge(k2);
+
+        state::queue_spell_cast_in(
+            &s1,
+            state::SpellCastRequest {
+                player_id: 1,
+                caster_entity: 11,
+                spell: SummonerSpell::Smite,
+                target_entity: Some(99),
+                target_pos: (100_000, 200_000),
+            },
+        );
+        assert!(s1.has_pending_spells.load(Ordering::Acquire));
+        assert!(!s2.has_pending_spells.load(Ordering::Acquire));
+        assert_eq!(state::get_sim_bridge(k1).unwrap().inner.lock().unwrap().pending_spells.len(), 1);
+        assert_eq!(state::get_sim_bridge(k2).unwrap().inner.lock().unwrap().pending_spells.len(), 0);
+
+        state::remove_sim_bridge(k1);
+        state::remove_sim_bridge(k2);
+        assert!(state::get_sim_bridge(k1).is_none());
+    }
 }

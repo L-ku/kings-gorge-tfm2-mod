@@ -6,6 +6,7 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 
 use mod_api_stable::{GameModeKindV1, StableJsonDoc, StableMapCustomizer};
 
@@ -196,6 +197,67 @@ fn maybe_write_schema_diag(doc: &StableJsonDoc<'_>) {
     let _ = std::fs::write(path, report);
 }
 
+/// Pre-computed, host-schema-matched JSON payloads computed ONCE on the first MOBA match.
+/// Eliminates all per-match `doc.get_json()`, BFS clustering, string allocations, and disk writes
+/// during rapid career day-advances!
+struct CachedMapPayload {
+    walls: String,
+    bushes: String,
+    fountains: String,
+    apply_towers: bool,
+    apply_camps: bool,
+}
+
+static CACHED_PAYLOAD: OnceLock<CachedMapPayload> = OnceLock::new();
+static WROTE_APPLY_DIAG: AtomicBool = AtomicBool::new(false);
+
+fn build_cached_payload(doc: &StableJsonDoc<'_>) -> CachedMapPayload {
+    let walls = doc
+        .get_json("walls")
+        .map(|s| format_grid_for_schema(&map_data::WALL_COL_BITS, detect_grid_schema(&s), false))
+        .unwrap_or_else(|| map_data::WALLS_JSON.to_string());
+
+    let bushes = doc
+        .get_json("bushes")
+        .map(|s| format_grid_for_schema(&map_data::BUSH_COL_BITS, detect_grid_schema(&s), true))
+        .unwrap_or_else(|| map_data::BUSHES_JSON.to_string());
+
+    let fountains = if let Some(f_sample) = doc.get_json("fountains") {
+        let commas_in_first = f_sample
+            .split("],[")
+            .next()
+            .map_or(0, |s| s.matches(',').count());
+        if commas_in_first >= 3 {
+            map_data::FOUNTAINS_JSON.to_string()
+        } else {
+            format!(
+                "[[{},{}],[{},{}]]",
+                map_data::FOUNTAIN_BLUE.0,
+                map_data::FOUNTAIN_BLUE.1,
+                map_data::FOUNTAIN_RED.0,
+                map_data::FOUNTAIN_RED.1
+            )
+        }
+    } else {
+        map_data::FOUNTAINS_JSON.to_string()
+    };
+
+    let apply_towers = doc
+        .get_json("towers")
+        .is_some_and(|t| t.contains("\"ty\"") && t.contains("\"pos\":[["));
+    let apply_camps = doc
+        .get_json("camps")
+        .is_some_and(|c| c.contains("\"ty\"") && c.contains("\"pos\":[["));
+
+    CachedMapPayload {
+        walls,
+        bushes,
+        fountains,
+        apply_towers,
+        apply_camps,
+    }
+}
+
 pub struct KingsGorgeMapCustomizer;
 
 impl StableMapCustomizer for KingsGorgeMapCustomizer {
@@ -207,25 +269,40 @@ impl StableMapCustomizer for KingsGorgeMapCustomizer {
 
         maybe_write_schema_diag(doc);
 
+        let payload = CACHED_PAYLOAD.get_or_init(|| build_cached_payload(doc));
+        let log_this_once = !WROTE_APPLY_DIAG.swap(true, Ordering::Relaxed);
+
+        if !log_this_once {
+            // Ultra-fast zero-alloc, zero-disk-I/O path for all subsequent career/league matches!
+            let _ = doc.set_json("walls", &payload.walls);
+            let _ = doc.set_json("bushes", &payload.bushes);
+            let _ = doc.set_json("regions", map_data::REGIONS_JSON);
+            let _ = doc.set_json("region_adj", map_data::REGION_ADJ_JSON);
+            let _ = doc.set_json("region_dist", map_data::REGION_DIST_JSON);
+            let _ = doc.set_json("region_centers", map_data::REGION_CENTERS_JSON);
+            let _ = doc.set_json("is_line_region", map_data::IS_LINE_REGION_JSON);
+            let _ = doc.set_json("lane_regions", map_data::LANE_REGIONS_JSON);
+            let _ = doc.set_json("nexus_pos", map_data::NEXUS_POS_JSON);
+            let _ = doc.set_json("fountains", &payload.fountains);
+            let _ = doc.set_json("lanes", map_data::LANES_JSON);
+            if payload.apply_towers {
+                let _ = doc.set_json("towers", map_data::TOWERS_NATIVE_JSON);
+            }
+            if payload.apply_camps {
+                let _ = doc.set_json("camps", map_data::CAMPS_NATIVE_JSON);
+            }
+            return;
+        }
+
+        // First match in process: verify every field commits cleanly & write diagnostic report ONCE.
         let mut log = String::new();
         fn set_log(log: &mut String, doc: &mut StableJsonDoc<'_>, key: &str, val: &str) {
             let ok = doc.set_json(key, val);
             log.push_str(&format!("{key}: ok={ok} (len={})\n", val.len()));
         }
 
-        // 1. Adapt `walls` and `bushes` strictly to the host's exact serde representation!
-        if let Some(w_sample) = doc.get_json("walls") {
-            let schema = detect_grid_schema(&w_sample);
-            let encoded = format_grid_for_schema(&map_data::WALL_COL_BITS, schema, false);
-            set_log(&mut log, doc, "walls", &encoded);
-        }
-        if let Some(b_sample) = doc.get_json("bushes") {
-            let schema = detect_grid_schema(&b_sample);
-            let encoded = format_grid_for_schema(&map_data::BUSH_COL_BITS, schema, true);
-            set_log(&mut log, doc, "bushes", &encoded);
-        }
-
-        // 2. Apply full 30x30 macro graph & coordinates (synchronized 1:1 with map_setting.map_setting!)
+        set_log(&mut log, doc, "walls", &payload.walls);
+        set_log(&mut log, doc, "bushes", &payload.bushes);
         set_log(&mut log, doc, "regions", map_data::REGIONS_JSON);
         set_log(&mut log, doc, "region_adj", map_data::REGION_ADJ_JSON);
         set_log(&mut log, doc, "region_dist", map_data::REGION_DIST_JSON);
@@ -233,46 +310,19 @@ impl StableMapCustomizer for KingsGorgeMapCustomizer {
         set_log(&mut log, doc, "is_line_region", map_data::IS_LINE_REGION_JSON);
         set_log(&mut log, doc, "lane_regions", map_data::LANE_REGIONS_JSON);
         set_log(&mut log, doc, "nexus_pos", map_data::NEXUS_POS_JSON);
-
-        // 3. Fountains: match host schema (4-int bounding rects [[x0,y0,x1,y1],...] in 0.8.0!)
-        if let Some(f_sample) = doc.get_json("fountains") {
-            let commas_in_first = f_sample
-                .split("],[")
-                .next()
-                .map_or(0, |s| s.matches(',').count());
-            if commas_in_first >= 3 {
-                set_log(&mut log, doc, "fountains", map_data::FOUNTAINS_JSON);
-            } else {
-                let pts = format!(
-                    "[[{},{}],[{},{}]]",
-                    map_data::FOUNTAIN_BLUE.0,
-                    map_data::FOUNTAIN_BLUE.1,
-                    map_data::FOUNTAIN_RED.0,
-                    map_data::FOUNTAIN_RED.1
-                );
-                set_log(&mut log, doc, "fountains", &pts);
-            }
-        }
+        set_log(&mut log, doc, "fountains", &payload.fountains);
         set_log(&mut log, doc, "lanes", map_data::LANES_JSON);
 
-        // 4. Apply authentic King's Gorge 8 native towers + 4 core camps + Overlord/Tyrant
-        if let Some(t_orig) = doc.get_json("towers") {
-            log.push_str(&format!("orig_towers={t_orig}\n"));
-            if t_orig.contains("\"ty\"") && t_orig.contains("\"pos\":[[") {
-                set_log(&mut log, doc, "towers", map_data::TOWERS_NATIVE_JSON);
-            }
+        if payload.apply_towers {
+            set_log(&mut log, doc, "towers", map_data::TOWERS_NATIVE_JSON);
         }
         NEEDS_SDK_MID_HG.store(true, Ordering::Relaxed);
 
-        if let Some(c_orig) = doc.get_json("camps") {
-            log.push_str(&format!("orig_camps={c_orig}\n"));
-            if c_orig.contains("\"ty\"") && c_orig.contains("\"pos\":[[") {
-                set_log(&mut log, doc, "camps", map_data::CAMPS_NATIVE_JSON);
-            }
+        if payload.apply_camps {
+            set_log(&mut log, doc, "camps", map_data::CAMPS_NATIVE_JSON);
         }
         NEEDS_SDK_EXTRA_CAMPS.store(true, Ordering::Relaxed);
 
-        // Write lightweight diagnostic report to verify every field committed cleanly
         let diag_path = crate::config::config_path().with_file_name("map_apply_diag.txt");
         if let Some(p) = diag_path.parent() {
             let _ = std::fs::create_dir_all(p);

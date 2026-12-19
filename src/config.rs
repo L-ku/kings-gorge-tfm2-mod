@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{OnceLock, RwLock};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -399,6 +400,12 @@ impl KingsGorgeConfig {
 }
 
 static CONFIG_LOCK: OnceLock<RwLock<KingsGorgeConfig>> = OnceLock::new();
+static CONFIG_GEN: AtomicU64 = AtomicU64::new(1);
+
+#[inline]
+pub fn config_generation() -> u64 {
+    CONFIG_GEN.load(Ordering::Relaxed)
+}
 
 pub fn config_path() -> PathBuf {
     // Next to the game executable: <game_dir>/config/kings_gorge/settings.json
@@ -427,6 +434,7 @@ pub fn update_global_config(f: impl FnOnce(&mut KingsGorgeConfig)) -> KingsGorge
     let snapshot = {
         let mut guard = lock.write().unwrap();
         f(&mut guard);
+        CONFIG_GEN.fetch_add(1, Ordering::Release);
         guard.clone()
     };
     let p = config_path();
