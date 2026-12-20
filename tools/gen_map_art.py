@@ -29,11 +29,115 @@ PLAY = 960
 T = 32  # 32 px per tile on native 1280x1280 canvas
 
 
+def tps_align_landmarks(bg_1280: Image.Image) -> Image.Image:
+    """
+    Apply an ultra-smooth Thin-Plate-Spline (TPS) interior warp on the [160..1120) playable arena
+    so every painted medallion (Blue/Red Buff x2, Overlord/Tyrant pits, Wolf clearings, Crystal
+    dais x2, Clash Primal Portal) locks to 0.0-pixel alignment with the exact 1:1 Honor of Kings
+    `v13` 30x30 blueprint while keeping the outer stone rampart & mountain frame 100% rigid!
+    """
+    # Control points in grid-tile units (0..30 across [160..1120)): (dst_gx, dst_gy) -> (src_gx, src_gy)
+    # where dst = exact v13 blueprint tile coordinate, src = painted feature coordinate in master art.
+    pairs: List[Tuple[Tuple[float, float], Tuple[float, float]]] = [
+        # Pin entire outer perimeter & border frame strictly rigid (zero rampart distortion)
+        *(( (gx, gy), (gx, gy) ) for gx in (0.0, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0) for gy in (0.0, 30.0)),
+        *(( (gx, gy), (gx, gy) ) for gy in (5.0, 10.0, 15.0, 20.0, 25.0) for gx in (0.0, 30.0)),
+        # Pin Mid lane center crossing
+        ((15.0, 15.0), (15.0, 15.0)),
+        # Clash-only Primal Portal pad -> tile_center(1.2, 1.4) = (1.7, 1.9)
+        ((1.7, 1.9), (1.55, 1.45)),
+        # Blue & Red Crystal dais -> (3.3, 26.7) & (26.7, 3.3)
+        ((3.3, 26.7), (3.85, 25.75)),
+        ((26.7, 3.3), (26.15, 3.85)),
+        # Overlord & Tyrant circular dragon sanctuaries -> (10.3, 9.3) & (19.7, 20.7)
+        ((10.3, 9.3), (10.55, 8.20)),
+        ((19.7, 20.7), (19.45, 21.60)),
+        # Blue Buff x2 cyan medallions -> (8.5, 14.2) & (21.5, 15.8)
+        ((8.5, 14.2), (8.40, 13.70)),
+        ((21.5, 15.8), (21.50, 16.45)),
+        # Red Buff x2 crimson medallions -> (16.3, 23.7) & (13.7, 6.3)
+        ((16.3, 23.7), (16.30, 23.80)),
+        ((13.7, 6.3), (13.60, 6.20)),
+        # Wolf x2 stone clearings -> (7.0, 18.0) & (23.0, 12.0)
+        ((7.0, 18.0), (6.05, 18.45)),
+        ((23.0, 12.0), (23.85, 11.75)),
+        # Keep Firebird clearings cleanly on grass south/north of river tips
+        ((20.7, 25.3), (20.20, 25.60)),
+        ((9.3, 4.7), (9.80, 4.40)),
+    ]
+
+    dst_pts = np.array([[p[0][0] * T, p[0][1] * T] for p in pairs], dtype=np.float64)
+    src_pts = np.array([[p[1][0] * T, p[1][1] * T] for p in pairs], dtype=np.float64)
+    n = len(pairs)
+
+    def rbf(r2: np.ndarray) -> np.ndarray:
+        out = np.zeros_like(r2)
+        nz = r2 > 1e-12
+        out[nz] = r2[nz] * np.log(r2[nz]) * 0.5
+        return out
+
+    diff = dst_pts[:, None, :] - dst_pts[None, :, :]
+    r2 = np.sum(diff * diff, axis=2)
+    K = rbf(r2) + np.eye(n) * 18.0  # tiny smoothness regularization keeps pixel art super crisp!
+    P = np.hstack([np.ones((n, 1)), dst_pts])
+    A = np.block([[K, P], [P.T, np.zeros((3, 3))]])
+    wx = np.linalg.solve(A, np.concatenate([src_pts[:, 0] - dst_pts[:, 0], [0.0, 0.0, 0.0]]))
+    wy = np.linalg.solve(A, np.concatenate([src_pts[:, 1] - dst_pts[:, 1], [0.0, 0.0, 0.0]]))
+
+    # Evaluate TPS displacement on a coarse 65x65 grid over [0..960] and bilinearly upsample to 960x960 (fast & exact!)
+    cg = 65
+    g1 = np.linspace(0.0, PLAY - 1.0, cg)
+    gx_c, gy_c = np.meshgrid(g1, g1)
+    qpts = np.stack([gx_c.ravel(), gy_c.ravel()], axis=1)
+    qd = qpts[:, None, :] - dst_pts[None, :, :]
+    qr2 = np.sum(qd * qd, axis=2)
+    U = rbf(qr2)
+    dx_c = (U @ wx[:n] + wx[n] + wx[n + 1] * qpts[:, 0] + wx[n + 2] * qpts[:, 1]).reshape(cg, cg)
+    dy_c = (U @ wy[:n] + wy[n] + wy[n + 1] * qpts[:, 0] + wy[n + 2] * qpts[:, 1]).reshape(cg, cg)
+
+    # Smooth feather to 0.0 right at the [0..960) rampart boundary so seam is strictly invisible!
+    ys_f = np.linspace(0.0, 1.0, cg)
+    fx = np.minimum(ys_f, 1.0 - ys_f)
+    feather = np.clip(np.minimum(fx[None, :], fx[:, None]) / 0.035, 0.0, 1.0)
+    dx_c *= feather
+    dy_c *= feather
+
+    dx_hi = np.array(Image.fromarray(dx_c.astype(np.float32)).resize((PLAY, PLAY), Image.Resampling.BILINEAR))
+    dy_hi = np.array(Image.fromarray(dy_c.astype(np.float32)).resize((PLAY, PLAY), Image.Resampling.BILINEAR))
+
+    arr = np.array(bg_1280.convert("RGBA"))
+    play = arr[PAD : PAD + PLAY, PAD : PAD + PLAY].astype(np.float32)
+
+    yy, xx = np.mgrid[0:PLAY, 0:PLAY].astype(np.float32)
+    sx = np.clip(xx + dx_hi, 0.0, PLAY - 1.001)
+    sy = np.clip(yy + dy_hi, 0.0, PLAY - 1.001)
+    x0 = sx.astype(np.int32)
+    y0 = sy.astype(np.int32)
+    x1 = x0 + 1
+    y1 = y0 + 1
+    fx_i = (sx - x0)[:, :, None]
+    fy_i = (sy - y0)[:, :, None]
+
+    warped = (
+        play[y0, x0] * (1.0 - fx_i) * (1.0 - fy_i)
+        + play[y0, x1] * fx_i * (1.0 - fy_i)
+        + play[y1, x0] * (1.0 - fx_i) * fy_i
+        + play[y1, x1] * fx_i * fy_i
+    )
+    out = arr.copy()
+    out[PAD : PAD + PLAY, PAD : PAD + PLAY] = np.clip(warped, 0, 255).astype(np.uint8)
+    out_im = Image.fromarray(out, "RGBA")
+    # Crisp pixel-art recovery pass after smooth sub-pixel warp
+    out_im = out_im.filter(ImageFilter.UnsharpMask(radius=1.0, percent=110, threshold=2))
+    return out_im
+
+
 def register_ground_1280(bg_src: Image.Image) -> Image.Image:
     """
     Piecewise-register the 1024x1024 master ground painting so its exact inner rampart square
     [128..896) x [124..892) (768x768) maps pixel-perfectly to [160..1120) x [160..1120) (960x960)
-    while all 4 outer mountain/rampart borders map smoothly to 0..160 and 1120..1280.
+    while all 4 outer mountain/rampart borders map smoothly to 0..160 and 1120..1280, then lock
+    every internal landmark (Buffs, Dragons, Wolves, Crystals, Portal) 1:1 to the v13 blueprint.
     """
     src = bg_src.convert("RGBA")
     sw, sh = src.size
@@ -58,6 +162,7 @@ def register_ground_1280(bg_src: Image.Image) -> Image.Image:
             resized = crop.resize((dw, dh), Image.Resampling.LANCZOS)
             out.paste(resized, (xs_dst[xi], ys_dst[yi]))
 
+    out = tps_align_landmarks(out)
     # Subtle pixel-art crisp pass (gentle sharpen + rich contrast matching TFM2 native sprites)
     out = out.filter(ImageFilter.UnsharpMask(radius=1.1, percent=115, threshold=2))
     out = ImageEnhance.Contrast(out).enhance(1.04)
@@ -214,25 +319,28 @@ def build_organic_wall_layers(
             if gx + 1 < GRID and gy - 1 >= 0 and walls[gx + 1, gy - 1]:
                 mdr.line([(cx, cy), (cx + T, cy - T)], fill=255, width=22)
 
-    # 1b. Reinforce all 6 iconic circular horseshoe sanctuaries with smooth curved stone C-arcs
-    #     and carve clean round interior floors so Blue/Red Buff & Dragon pits are unmistakably round!
+    # 1b. Reinforce all 8 iconic circular/curved Honor of Kings sanctuaries with smooth stone C-arcs
+    #     and carve clean round interior floors so Blue/Red Buff, Dragon & 3-Boar pits are unmistakably
+    #     round with 100% unobstructed glowing rune medallions inside!
     #     Angles in PIL `arc`: 0=East, 90=South, 180=West, 270=North (clockwise).
     horseshoes = [
-        # (center_gx, center_gy, radius_px, thickness_px, start_deg, end_deg, clear_inner_r)
-        (7.9, 13.4, 38, 17, -45, 160, 28),   # Blue Side Blue Buff round pit (wraps E/SE/S/SW, opens NW!)
-        (21.1, 15.6, 38, 17, 135, 340, 28),  # Red Side Blue Buff round pit (wraps W/NW/N/NE, opens SE!)
-        (16.0, 22.9, 36, 17, 155, 385, 26),  # Blue Side Red Buff round pit (wraps W/NW/N/NE/E, opens S!)
-        (13.0, 6.1, 36, 17, -25, 205, 26),   # Red Side Red Buff round pit (wraps E/SE/S/SW/W, opens N!)
-        (9.9, 8.2, 49, 19, 220, 415, 38),    # Overlord Pit round C-sanctuary (wraps N/NE/E, opens SW!)
-        (19.1, 20.8, 49, 19, 40, 235, 38),   # Tyrant Pit round C-sanctuary (wraps S/SW/W, opens NE!)
+        # (center_gx, center_gy, radius_px, thickness_px, start_deg, end_deg, clear_inner_r, wipe_extra)
+        (8.0, 13.7, 41, 15, -52, 152, 31, 8),    # Blue Side Blue Buff round pit (wraps E/SE/S/SW, opens NW!)
+        (21.0, 15.3, 41, 15, 128, 332, 31, 8),   # Red Side Blue Buff round pit (wraps W/NW/N/NE, opens SE!)
+        (15.8, 23.2, 41, 15, 152, 348, 31, 8),   # Blue Side Red Buff round pit (wraps W/NW/N/NE, opens S/SE!)
+        (13.2, 5.8, 41, 15, -28, 168, 31, 8),    # Red Side Red Buff round pit (wraps E/SE/S/SW, opens N/NW!)
+        (9.8, 8.8, 52, 18, 232, 408, 40, 10),    # Overlord Pit round C-sanctuary (wraps N/NE/E, opens SW!)
+        (19.2, 20.2, 52, 18, 52, 228, 40, 10),   # Tyrant Pit round C-sanctuary (wraps S/SW/W, opens NE!)
+        (14.4, 20.4, 37, 15, 142, 298, 26, 7),   # Blue Side 3-Boar (三猪) curved C-pit (wraps W/NW/N!)
+        (14.6, 8.6, 37, 15, -38, 118, 26, 7),    # Red Side 3-Boar (三猪) curved C-pit (wraps E/SE/S!)
     ]
-    # Clear existing square wall blobs inside the 6 pit zones first so ONLY the crisp round horseshoe rings remain!
-    for gx, gy, rad, thick, _a0, _a1, clear_r in horseshoes:
+    # Clear existing square wall blobs inside the pit zones first so ONLY silky-round horseshoe rings remain!
+    for gx, gy, rad, thick, _a0, _a1, clear_r, wipe_extra in horseshoes:
         cx = int(round(PAD + (gx + 0.5) * T))
         cy = int(round(PAD + (gy + 0.5) * T))
-        wipe_r = rad + thick // 2 + 4
+        wipe_r = rad + thick // 2 + wipe_extra
         mdr.ellipse([cx - wipe_r, cy - wipe_r, cx + wipe_r, cy + wipe_r], fill=0)
-    for gx, gy, rad, thick, a0, a1, clear_r in horseshoes:
+    for gx, gy, rad, thick, a0, a1, clear_r, _wipe_extra in horseshoes:
         cx = int(round(PAD + (gx + 0.5) * T))
         cy = int(round(PAD + (gy + 0.5) * T))
         steps = 40

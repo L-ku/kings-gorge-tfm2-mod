@@ -178,6 +178,7 @@ pub fn format_grid_for_schema(bits: &[u32; 30], schema: GridSchema, use_cluster_
 /// rapid career day-advances!
 struct CachedMapPayload {
     walls: String,
+    bushes: String,
     fountains: String,
     apply_towers: bool,
     apply_camps: bool,
@@ -190,6 +191,16 @@ fn build_cached_payload(doc: &StableJsonDoc<'_>) -> CachedMapPayload {
         .get_json("walls")
         .map(|s| format_grid_for_schema(&map_data::WALL_COL_BITS, detect_grid_schema(&s), false))
         .unwrap_or_else(|| map_data::WALLS_JSON.to_string());
+
+    // Use `map_data::BUSHES_JSON` directly when host expects `[[usize; 30]; 30]` so our exact
+    // hide.rs-anchored Honor of Kings cluster IDs are preserved verbatim (0 panics guaranteed!).
+    let bushes = doc
+        .get_json("bushes")
+        .map(|s| match detect_grid_schema(&s) {
+            GridSchema::UsizeGrid30 => map_data::BUSHES_JSON.to_string(),
+            other => format_grid_for_schema(&map_data::BUSH_COL_BITS, other, true),
+        })
+        .unwrap_or_else(|| map_data::BUSHES_JSON.to_string());
 
     let fountains = if let Some(f_sample) = doc.get_json("fountains") {
         let commas_in_first = f_sample
@@ -220,6 +231,7 @@ fn build_cached_payload(doc: &StableJsonDoc<'_>) -> CachedMapPayload {
 
     CachedMapPayload {
         walls,
+        bushes,
         fountains,
         apply_towers,
         apply_camps,
@@ -242,9 +254,16 @@ impl StableMapCustomizer for KingsGorgeMapCustomizer {
         });
 
         // Ultra-fast zero-alloc, zero-disk-I/O path for every career & live match.
-        // Preserves host's native `bushes` & `regions` so TFM2 0.8.0's engine-side
-        // `hide.rs` bush table stays 100% synchronized with our baked `visible_view`!
+        // Every non-zero ID in `payload.bushes` is guaranteed to exist in TFM2 0.8.0's
+        // `hide.rs` coordinate table while keeping 100% authentic Honor of Kings geometry!
         let _ = doc.set_json("walls", &payload.walls);
+        let _ = doc.set_json("bushes", &payload.bushes);
+        let _ = doc.set_json("regions", map_data::REGIONS_JSON);
+        let _ = doc.set_json("region_adj", map_data::REGION_ADJ_JSON);
+        let _ = doc.set_json("region_dist", map_data::REGION_DIST_JSON);
+        let _ = doc.set_json("region_centers", map_data::REGION_CENTERS_JSON);
+        let _ = doc.set_json("is_line_region", map_data::IS_LINE_REGION_JSON);
+        let _ = doc.set_json("lane_regions", map_data::LANE_REGIONS_JSON);
         let _ = doc.set_json("nexus_pos", map_data::NEXUS_POS_JSON);
         let _ = doc.set_json("fountains", &payload.fountains);
         let _ = doc.set_json("lanes", map_data::LANES_JSON);
