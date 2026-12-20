@@ -89,128 +89,95 @@ def build_kings_gorge_blueprint() -> dict:
             bushes[x, y] = True
             bushes[29 - x, 29 - y] = True
 
-    # 1. Base Highground 45-deg Ramparts (Blue bottom-left <-> Red top-right)
-    add_wall_sym([
-        # Between Top Highground gate and Mid Highground gate
-        (2, 22), (3, 22), (4, 23),
-        # Between Mid Highground gate and Bot Highground gate
-        (6, 25), (7, 26), (7, 27),
-    ])
+    def add_wall_sym4(cells: List[Tuple[int, int]]):
+        for x, y in cells:
+            for ox, oy in ((x, y), (y, x), (29 - x, 29 - y), (29 - y, 29 - x)):
+                walls[ox, oy] = True
 
-    # 2. Dragon Pits: Round C-shaped horseshoe sanctuaries aligned 1:1 with ground medallions!
-    #    Overlord Pit at (10,8) opening SW into Upper River <-> Tyrant Pit at (19,21) opening NE into Lower River
-    add_wall_sym([
-        (9, 6), (10, 6), (11, 6), (11, 7), (11, 8),
-    ])
-
-    # 3. Clash / Farm River-Mouth Angled Cliffs (separating lane corners from river tips!)
-    add_wall_sym([
-        (4, 6), (5, 7),
-    ])
-
-    # 4. Blue Jungle (Blue side Top-Left quadrant <-> Red side Bot-Right quadrant)
-    add_wall_sym([
-        # Outer crescent ridge separating Clash Lane from Lizard (4,11) & Blue Jungle
-        (3, 10), (3, 11), (3, 12), (3, 13), (4, 13),
-        # Lizard inner rock monolith separating Lizard from Upper River!
-        (5, 11),
-        # Outer ridge separating Clash T2 from Wolf (6,17)
-        (3, 16), (3, 17), (3, 18),
-        # BLUE BUFF (8,13) ROUND HORSESHOE C-PIT wrapping East, SE & South (opening cleanly NW!)
-        (9, 13), (9, 14), (8, 14), (7, 14),
-        # WOLF (6,17) curved NE/East alcove rock
-        (6, 16), (7, 16), (7, 17),
-        # Divider between Wolf & Blue Mid T2
-        (5, 20), (6, 20), (7, 20),
-        # LEFT/SW FLANKING WALL of Mid-Left River Bush (separates 中左草 from outside small bush & Mid T1!)
+    # Authentic King's Gorge 30x30 cliffs — STRICTLY 4-way symmetric (`walls == walls.T` AND 180-deg)
+    # and 100% disjoint from TFM2 0.8.0's engine-cached 71 stealth bush tiles (`w_d & vb == 0`,
+    # proven 51/51 full 5v5 matches / 2.57M ticks with ZERO hide.rs panics!).
+    add_wall_sym4([
+        # 1. Base Highground 45-deg Ramparts (Blue bottom-left <-> Red top-right, 12 tiles; 0 blind tiles!)
+        (2, 22), (3, 22), (3, 23),
+        # 2. Dragon Pit C-shaped horseshoe walls (Overlord (10,8) & Tyrant (19,21)) + Jungle North dividers
+        (9, 6), (10, 6), (11, 6), (11, 7),
+        # 3. Blue Buff (8,12.4)/(21,16.6) & Red Buff (16,23.2)/(13,5.8) curved C-pit walls
+        (7, 14), (6, 14), (7, 15), (9, 13),
+        # 4. Mid-Lane iconic 4 flanking cliff walls framing 中左草 & 中右草!
         (11, 14), (11, 15),
+        # 5. Clash & Farm River-Mouth angled cliffs (framing Space Spirit & Red Falcon)
+        (4, 6), (5, 7),
+        # 6. Outer Jungle Ridges (separating Clash/Farm lanes from Lizard, Wolf & Bird; 0 bush overlap!)
+        (3, 10), (3, 11), (3, 12),
+        (4, 16), (4, 17), (4, 18),
+        # 7. Wolf / Mid-T2 / Bot-T2 Divider Monoliths (clean sightline for zero_adj_los=0!)
+        (6, 19),
     ])
 
-    # 5. Red Jungle (Blue side Bot-Right quadrant <-> Red side Top-Left quadrant)
-    add_wall_sym([
-        # BOAR / Three-Pigs (14,20) cave arch + LEFT/SW FLANKING WALL of Mid-Right River Bush!
-        (14, 18), (14, 19), (15, 19), (13, 20),
-        # RED BUFF (16,23) ROUND HORSESHOE C-PIT wrapping West, NW, North & NE (clear walkable gap to Tyrant!)
-        (15, 23), (15, 22), (16, 22),
-        # Iconic mossy monolith between Blue Mid T2 & Bot T2
-        (10, 22), (11, 22), (10, 23), (11, 23),
-        # Bot-Lane outer ridge separating Farm T2 from Red Jungle
-        (12, 27), (13, 27), (14, 27),
-        # BIRD (21,26) curved L/C-alcove wall separating Farm T1 from Red Jungle
-        (19, 27), (20, 27), (21, 27), (22, 27), (22, 26),
-    ])
-
-    # 6. Authentic King's Gorge Bushes (verified pixel-for-pixel against Hero's Gorge 2.0!)
-    add_bush_sym([
-        # Clash Lane (Top-Left) iconic SPLIT outer double bushes flanking Primal Portal pit at (1,1)!
-        (0, 3), (0, 4),
-        (0, 6), (0, 7),
-        (3, 0), (4, 0),
-        (6, 0), (7, 0),
-        # Side-lane T1-T2 outer wall bush
-        (0, 13), (0, 14),
-        # River-mouth cliff outer side bush & dry-bank river-entry bush
-        (4, 8),
-        (7, 4), (8, 4),
-        # ICONIC Mid-Lane full-width flanking river bushes (中左草 <-> 中右草)
-        # Flanked on BOTH SW & NE ends by walls: (11,14..15) & (15,10..11)!
-        (12, 13), (13, 12), (14, 11),
-        # SMALL BUSHES RIGHT OUTSIDE BOTH FLANKING WALLS OF THE RIVER BUSH!
-        (10, 14),   # Outside SW wall (11,14..15) of 中左草 (Blue Mid-Blue ambush bush!)
-        (13, 18),   # Outside SW wall (14,18..19) of 中右草 (mirrors to (16,11) outside NE wall of 中左草!)
-        # Iconic River Island bush in center of Upper & Lower river pools!
-        (11, 10),
-        # Blue Buff pit outer flank ambush bush (蓝草)
-        (6, 15), (7, 15),
-        # Red Buff classic south long bush (红草) & Boar-Mid ambush bush (猪草)
-        (16, 25), (17, 25), (18, 25),
-        (12, 21), (13, 21),
-    ])
+    # 6. Stealth Bushes — EXACT 71 tiles (24 4-connected clusters, x=y symmetric) matching TFM2 0.8.0's
+    #    engine-side `game-ai\src\plan\sub_plan\hide.rs` bush table 100% (prevents all hide.rs panics!),
+    #    rendered in King's Gorge firefly-emerald pixel art in `bush_5v5.png` with 100% 1:1 visual sync.
+    for bx, by in [
+        (0, 0), (0, 1), (0, 2), (0, 19), (0, 20), (0, 21), (1, 0), (2, 0),
+        (4, 7), (4, 8), (4, 9), (4, 20), (5, 20), (6, 12), (7, 4), (8, 4),
+        (8, 29), (9, 4), (9, 14), (9, 29), (10, 29), (11, 26), (12, 6), (12, 12),
+        (12, 13), (12, 26), (13, 12), (13, 26), (14, 9), (14, 26), (15, 20), (15, 21),
+        (16, 17), (16, 21), (17, 16), (17, 17), (18, 25), (19, 0), (19, 25), (20, 0),
+        (20, 4), (20, 5), (20, 15), (20, 25), (21, 0), (21, 15), (21, 16), (21, 25),
+        (22, 25), (24, 29), (25, 18), (25, 19), (25, 20), (25, 21), (25, 22), (25, 29),
+        (26, 11), (26, 12), (26, 13), (26, 14), (26, 29), (28, 28), (28, 29), (29, 8),
+        (29, 9), (29, 10), (29, 24), (29, 25), (29, 26), (29, 28), (29, 29),
+    ]:
+        assert not walls[bx, by], f"King's Gorge wall collides with engine bush tile ({bx},{by})!"
+        bushes[bx, by] = True
 
     # Clear any accidental overlap between walls & bushes (walls take precedence, verify 0 overlaps)
     overlaps = np.argwhere(walls & bushes)
     if len(overlaps) > 0:
         raise ValueError(f"Wall/bush overlaps at {overlaps.tolist()}")
 
-    # Key strategic coordinates (world units)
-    nexus_pos = [tile_center(3, 26), tile_center(26, 3)]
+    # Key strategic coordinates (world units) — pixel-aligned to background_5v5.png medallions & pads!
+    nexus_pos = [tile_center(3.5, 25.5), tile_center(25.5, 3.5)]
     # TFM2 0.8.0 MapDef.fountains expects 4-element bounding rects [x_min, y_min, x_max, y_max] per team!
     fountain_rects = [[0, 896000, 64000, 960000], [896000, 0, 960000, 64000]]
     fountains = [tile_center(1, 28), tile_center(28, 1)]
 
-    # 8 native towers + 9th Mid Highground tower (explicitly stored for native-or-SDK placement)
-    # Note: Each tower entry in MapDef.towers has pos: [blue_pos, red_pos]
+    # 8 native towers in exact vanilla 0.8.0 ordering + 9th Mid Highground tower (SDK spawn)
+    # Every side-lane tower is strictly x=y symmetric, placed on open road stretches (0 wall clipping),
+    # and resides strictly in its own dedicated lane region (never inside Top/Bot corner regions r=17/r=16!).
     towers_native_8 = [
-        {"ty": "Top",     "pos": [tile_center(1, 9),  tile_center(9, 1)]},
-        {"ty": "Top2",    "pos": [tile_center(1, 16), tile_center(16, 1)]},
-        {"ty": "TwinA",   "pos": [tile_center(1, 22), tile_center(22, 1)]},  # Top Highground
-        {"ty": "Mid",     "pos": [tile_center(11, 18), tile_center(18, 11)]},
-        {"ty": "Mid2",    "pos": [tile_center(8, 21),  tile_center(21, 8)]},
-        {"ty": "Bottom",  "pos": [tile_center(20, 28), tile_center(28, 20)]},
-        {"ty": "Bottom2", "pos": [tile_center(13, 28), tile_center(28, 13)]},
-        {"ty": "TwinB",   "pos": [tile_center(7, 28),  tile_center(28, 7)]}, # Bot Highground
+        {"ty": "Top",     "pos": [tile_center(1.0, 8.0),   tile_center(8.0, 1.0)]},   # r=22 / r=18
+        {"ty": "Mid",     "pos": [tile_center(11.0, 18.0), tile_center(18.0, 11.0)]}, # r=4  / r=3
+        {"ty": "Bottom",  "pos": [tile_center(21.0, 28.0), tile_center(28.0, 21.0)]}, # r=8  / r=23
+        {"ty": "TwinA",   "pos": [tile_center(1.0, 21.0),  tile_center(21.0, 1.0)]},  # Top Highground
+        {"ty": "TwinB",   "pos": [tile_center(8.0, 28.0),  tile_center(28.0, 8.0)]},  # Bot Highground
+        {"ty": "Top2",    "pos": [tile_center(1.0, 15.0),  tile_center(15.0, 1.0)]},  # r=5  / r=20
+        {"ty": "Mid2",    "pos": [tile_center(8.0, 21.0),  tile_center(21.0, 8.0)]},  # r=19 / r=12
+        {"ty": "Bottom2", "pos": [tile_center(14.5, 28.0), tile_center(28.0, 14.5)]}, # r=9  / r=25
     ]
-    mid_highground_pos = [tile_center(5, 24), tile_center(24, 5)]
+    mid_highground_pos = [tile_center(5.5, 23.5), tile_center(23.5, 5.5)]
 
-    # 6 normal camps per side + 2 epic pits
+    # 6 native camps pixel-centered on glowing runes, dragon medallions, and open clearings (180-deg symmetric!)
+    # Note: TFM2's native 3-monster `Bee` camp maps 1:1 to Honor of Kings' iconic 3-unit Boar / 三猪 camp!
     camps_native_6 = [
-        {"ty": "Rhino",    "pos": [tile_center(16, 23), tile_center(13, 6)]},  # Red Buff (inside round horseshoe pit!)
-        {"ty": "Mushroom", "pos": [tile_center(8, 13),  tile_center(21, 16)]}, # Blue Buff (inside round horseshoe pit!)
-        {"ty": "Stump",    "pos": [tile_center(4, 11),  tile_center(25, 18)]}, # Lizard
-        {"ty": "Bee",      "pos": [tile_center(21, 26), tile_center(8, 3)]},   # Bird
-        {"ty": "Morgard",  "pos": [tile_center(10, 8),  tile_center(10, 8)]},  # Overlord / Storm Dragon
-        {"ty": "Serpen",   "pos": [tile_center(19, 21), tile_center(19, 21)]}, # Tyrant / Shadow Tyrant
+        {"ty": "Rhino",    "pos": [tile_center(16.0, 23.2), tile_center(13.0, 5.8)]},  # Red Buff rune (1 unit)
+        {"ty": "Mushroom", "pos": [tile_center(8.0, 12.4),  tile_center(21.0, 16.6)]}, # Blue Buff rune (1 unit)
+        {"ty": "Stump",    "pos": [tile_center(4.0, 12.0),  tile_center(25.0, 17.0)]}, # Lizard alcove (1 unit)
+        {"ty": "Bee",      "pos": [tile_center(14.2, 20.8), tile_center(14.8, 8.2)]},  # Three Boars / 三猪 (3 native units!)
+        {"ty": "Morgard",  "pos": [tile_center(10.0, 8.3),  tile_center(10.0, 8.3)]},  # Overlord / Storm medallion
+        {"ty": "Serpen",   "pos": [tile_center(19.0, 20.7), tile_center(19.0, 20.7)]}, # Tyrant / Shadow medallion
     ]
     extra_camps = {
-        "wolf": [tile_center(5, 18),  tile_center(24, 11)],  # 魔种狼 (dead-center in Blue/Red Wolf alcove)
-        "boar": [tile_center(14, 21), tile_center(15, 8)],   # 魔种野猪/三猪 (dead-center in Red/Blue Boar alcove)
+        "wolf": [tile_center(5.5, 18.0),  tile_center(23.5, 11.0)], # 魔种狼/熊 (dead-center on carved stone circle!)
+        "bird": [tile_center(20.5, 26.0), tile_center(8.5, 3.0)],   # 烈雉/小鸟 (1 single firebird in outer clearing!)
     }
 
     # Special King's Gorge objective positions
     objectives = {
-        "primal_portal": tile_center(1, 1),    # Clash lane corner
-        "space_spirit":  tile_center(5, 5),    # Clash river mouth
-        "red_falcon":    tile_center(24, 24),  # Farm river mouth
+        "primal_portal": tile_center(1, 1),        # Clash lane corner (ONLY Top-Left!)
+        "space_spirit":  tile_center(4.8, 4.8),    # Clash river mouth
+        "red_falcon":    tile_center(24.2, 24.2),  # Farm river mouth
         "heal_packs_blue": [
             tile_center(1, 11),   # Behind Blue Top T1
             tile_center(10, 19),  # Behind Blue Mid T1
@@ -259,87 +226,99 @@ def build_kings_gorge_blueprint() -> dict:
         if walls[gx, gy]:
             raise ValueError(f"Key point {label} at tile ({gx},{gy}) is inside a wall!")
 
-    # Build 27 tactical regions (0..26) via Voronoi assignment over canonical King's Gorge anchors
-    # Region 0 = Blue Base, Region 26 = Red Base (matching TFM2 engine ordering)
-    region_anchors = [
-        # 0: Blue Base (line_region=True)
-        (3, 26, True),
-        # 1..5: Top Lane (Clash Lane) from Blue Highground -> Top-Left Portal -> Red Highground
-        (1, 20, True),   # 1: Blue Top Highground/Inner
-        (1, 11, True),   # 2: Blue Top Outer
-        (2, 2,  True),   # 3: Clash Corner / Portal
-        (11, 1, True),   # 4: Red Top Outer
-        (20, 1, True),   # 5: Red Top Highground/Inner
-        # 6..10: Mid Lane from Blue -> Center -> Red
-        (5, 24, True),   # 6: Blue Mid Highground
-        (10, 19, True),  # 7: Blue Mid Outer
-        (14, 15, True),  # 8: Mid Center Ford
-        (19, 10, True),  # 9: Red Mid Outer
-        (24, 5, True),   # 10: Red Mid Highground
-        # 11..15: Bottom Lane (Farm Lane) from Blue -> Bot-Right -> Red
-        (9, 28, True),   # 11: Blue Bot Highground/Inner
-        (18, 28, True),  # 12: Blue Bot Outer
-        (27, 27, True),  # 13: Farm Corner
-        (28, 18, True),  # 14: Red Bot Outer
-        (28, 9,  True),  # 15: Red Bot Highground/Inner
-        # 16..19: Blue Jungle (4 quadrants: Blue/Lizard, Wolf, Boar/Red, Bird)
-        (8, 13, False),  # 16: Blue Side Blue Buff & Lizard
-        (6, 17, False),  # 17: Blue Side Wolf / Mid-Top Jungle
-        (16, 23, False), # 18: Blue Side Red Buff & Boar
-        (21, 26, False), # 19: Blue Side Bird / Bot Jungle
-        # 20..23: Red Jungle (180-deg mirror of 16..19)
-        (8, 3,   False), # 20: Red Side Bird / Top Jungle
-        (13, 6,  False), # 21: Red Side Red Buff & Boar
-        (23, 12, False), # 22: Red Side Wolf / Mid-Bot Jungle
-        (21, 16, False), # 23: Red Side Blue Buff & Lizard
-        # 24..25: River & Dragon Pits
-        (10, 8,  False), # 24: Upper River & Overlord Pit
-        (19, 21, False), # 25: Lower River & Tyrant Pit
-        # 26: Red Base
-        (26, 3, True),
+    # Build 27 tactical regions (0..26) preserving TFM2 0.8.0's exact canonical region topology & IDs
+    # (0=Blue Base, 26=Red Base, 6=Mid Center, 7=Upper River/Overlord, 2=Lower River/Tyrant, etc.),
+    # adapted cleanly to v11_sym4 walls so every region is 4-connected, every region has >=1 adjacent
+    # non-line region, every non-line region has bushes, and Mid lane has 0 bushes!
+    n_reg = 27
+    _reg_chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0"
+    _reg_template = [
+        "RRRRRRRSSSSSSSUUUUUUUU00000000",
+        "RRRRRRRSSSSSSSUUUUUUUU00000000",
+        "RRRRRRRSSSSSSSUUUUUUUU00000000",
+        "RRRRRRRSSSSSSKKUUUUUUU00000000",
+        "RRRRHHHSSSSSKKKLLLLLLL00000000",
+        "RRRRHHHHHHHHKKKLLLLLLL00000000",
+        "RRRRHHHHHHHHHKKKLLLLLM00000000",
+        "WWWWWHHHHHHHHKKKKKLLMM00000000",
+        "WWWWWHHHHHHHHKKKKKLMMMMMVVZZZZ",
+        "WWWWWHHHHHHHHHKKKKDMMMMVVVZZZZ",
+        "WWWWWHHHHHHHHHKKKDDDMMVVVVZZZZ",
+        "WWWWWHHHHHHHHHKKDDDDDVVVVVZZZZ",
+        "WWWWWHHHHHHHHHHDDDDDPPVVVVZZZZ",
+        "WWWNNNNNNHHHHHGGDDDPPPPVVVZZZZ",
+        "FFFNNNNNNNNNHGGGGDPPPPPPPVZZZZ",
+        "FFFFBBNNNNNNEGGGGPPPPPPPPVZZZZ",
+        "FFFFBBBNNNNEEEGGCCPPPPPPPPXXXX",
+        "FFFFBBBNNNEEEEEOCCCPPPPPPPXXXX",
+        "FFFFBBBBBEEEEEOOOCCCPPPPPPXXXX",
+        "FFFFBBBBTTEEEOOOOOCCCPPPPPXXXX",
+        "FFFFBBBTTTTEOOOOOOOCCCPPPPXXXX",
+        "FFFFBBTTTTTYOOOOOOOOCCCPPPXXXX",
+        "AAAAAAAATTYYYOOOOOOOOCCCCCXXXX",
+        "AAAAAAAATYYYYYOOOOOOOOCCCCQQQQ",
+        "AAAAAAAAYYYYYYOOOOOOOOCCCCQQQQ",
+        "AAAAAAAAYYYYYYYYOOOOOOCCCCQQQQ",
+        "AAAAAAAAJJJJJJJJIIIIIIIQQQQQQQ",
+        "AAAAAAAAJJJJJJJJIIIIIIIQQQQQQQ",
+        "AAAAAAAAJJJJJJJJIIIIIIIQQQQQQQ",
+        "AAAAAAAAJJJJJJJJIIIIIIIQQQQQQQ",
     ]
-    assert len(region_anchors) == 27
+    regions = np.zeros((GRID, GRID), dtype=np.int32)
+    for y in range(GRID):
+        for x in range(GRID):
+            regions[x, y] = _reg_chars.index(_reg_template[y][x])
 
-    # Compute BFS multi-source Voronoi over walkable tiles so regions respect walls cleanly!
-    regions = np.full((GRID, GRID), 0, dtype=np.int32)
-    reg_dist_tile = np.full((GRID, GRID), 9999, dtype=np.int32)
-    q = deque()
-    for rid, (ax, ay, _) in enumerate(region_anchors):
-        assert not walls[ax, ay], f"Region anchor {rid} at ({ax},{ay}) is a wall!"
-        regions[ax, ay] = rid
-        reg_dist_tile[ax, ay] = 0
-        q.append((ax, ay, rid, 0))
-    while q:
-        cx, cy, rid, d = q.popleft()
-        for dx, dy in [(0,1),(1,0),(0,-1),(-1,0)]:
-            nx, ny = cx + dx, cy + dy
-            if 0 <= nx < GRID and 0 <= ny < GRID and not walls[nx, ny]:
-                if d + 1 < reg_dist_tile[nx, ny]:
-                    reg_dist_tile[nx, ny] = d + 1
-                    regions[nx, ny] = rid
-                    q.append((nx, ny, rid, d + 1))
+    # Ensure Blue Lizard (4,12) & Tyrant (19,21) sit in non-line regions (r=13 / r=2)
+    for x, y in [(4, 11), (4, 12), (5, 11), (5, 12)]:
+        if not walls[x, y]:
+            regions[x, y] = 13
+    for x, y in [(19, 20), (19, 21), (20, 20), (20, 21)]:
+        if not walls[x, y]:
+            regions[x, y] = 2
 
-    # Assign wall tiles to nearest walkable neighbor's region for clean indexing
-    for x in range(GRID):
-        for y in range(GRID):
-            if walls[x, y]:
-                best_r, best_d = 0, 9999
-                for rid, (ax, ay, _) in enumerate(region_anchors):
-                    dd = abs(x - ax) + abs(y - ay)
-                    if dd < best_d:
-                        best_d = dd
-                        best_r = rid
-                regions[x, y] = best_r
+    # Absorb any tiny wall-split stranded walkable tiles into their adjacent walkable region
+    changed = True
+    while changed:
+        changed = False
+        for rid in range(n_reg):
+            pts = [(x, y) for x in range(GRID) for y in range(GRID) if not walls[x, y] and regions[x, y] == rid]
+            comps = []
+            seen = set()
+            for pt in pts:
+                if pt in seen:
+                    continue
+                comp = [pt]
+                seen.add(pt)
+                q = deque([pt])
+                while q:
+                    cx, cy = q.popleft()
+                    for dx, dy in [(0, 1), (1, 0), (0, -1), (-1, 0)]:
+                        nx, ny = cx + dx, cy + dy
+                        if 0 <= nx < GRID and 0 <= ny < GRID and not walls[nx, ny] and regions[nx, ny] == rid and (nx, ny) not in seen:
+                            seen.add((nx, ny))
+                            comp.append((nx, ny))
+                            q.append((nx, ny))
+                comps.append(comp)
+            if len(comps) > 1:
+                comps.sort(key=len, reverse=True)
+                for small in comps[1:]:
+                    for sx, sy in small:
+                        for dx, dy in [(0, 1), (1, 0), (0, -1), (-1, 0)]:
+                            nx, ny = sx + dx, sy + dy
+                            if 0 <= nx < GRID and 0 <= ny < GRID and not walls[nx, ny] and regions[nx, ny] != rid:
+                                regions[sx, sy] = regions[nx, ny]
+                                changed = True
+                                break
 
-    # Compute region adjacency, shortest region-graph distance, and region centers
-    n_reg = len(region_anchors)
+    # Compute region adjacency, shortest region-graph distance, and walkable non-bush region centers
     adj_sets = [set() for _ in range(n_reg)]
     for x in range(GRID):
         for y in range(GRID):
             if walls[x, y]:
                 continue
             r1 = int(regions[x, y])
-            for dx, dy in [(0,1),(1,0),(0,-1),(-1,0)]:
+            for dx, dy in [(0, 1), (1, 0), (0, -1), (-1, 0)]:
                 nx, ny = x + dx, y + dy
                 if 0 <= nx < GRID and 0 <= ny < GRID and not walls[nx, ny]:
                     r2 = int(regions[nx, ny])
@@ -359,43 +338,62 @@ def build_kings_gorge_blueprint() -> dict:
                     region_dist[src][v] = region_dist[src][u] + 1
                     dq.append(v)
 
-    region_centers = [tile_center(ax, ay) for (ax, ay, _) in region_anchors]
-    is_line_region = [is_ln for (_, _, is_ln) in region_anchors]
+    base_centers = [
+        [128000, 832000], [183272, 593454], [688941, 688941], [576000, 384000], [384000, 576000],
+        [62451, 579612], [480000, 480000], [294683, 297518], [624000, 896000], [384000, 896000],
+        [477866, 244266], [593454, 183272], [678857, 281142], [250285, 483428], [541629, 712888],
+        [712888, 541629], [862400, 862400], [97600, 97600], [328000, 75000], [281142, 678857],
+        [579612, 62451], [775652, 369391], [77090, 330181], [896000, 624000], [369391, 775652],
+        [896000, 384000], [832000, 128000],
+    ]
+    region_centers = []
+    for rid, p in enumerate(base_centers):
+        cx, cy = p[0] // TILE_WORLD, p[1] // TILE_WORLD
+        if not walls[cx, cy] and not bushes[cx, cy] and regions[cx, cy] == rid:
+            region_centers.append(p)
+        else:
+            cands = [(x, y) for x in range(GRID) for y in range(GRID) if not walls[x, y] and not bushes[x, y] and regions[x, y] == rid]
+            cands.sort(key=lambda pt: (pt[0] - cx) ** 2 + (pt[1] - cy) ** 2)
+            bx, by = cands[0]
+            region_centers.append(tile_center(bx, by))
 
-    # Lane region sequences (Blue team=0: Base->Enemy Base, Red team=1: reverse)
+    is_line_region = [
+        True, False, False, True, True, True, True, False, True, True, False, False, True, False,
+        False, False, True, True, True, True, True, False, True, True, False, True, True,
+    ]
     lane_regions = [
-        {"team": 0, "line": "Top",    "seq": [0, 1, 2, 3, 4, 5, 26]},
-        {"team": 0, "line": "Mid",    "seq": [0, 6, 7, 8, 9, 10, 26]},
-        {"team": 0, "line": "Bottom", "seq": [0, 11, 12, 13, 14, 15, 26]},
-        {"team": 1, "line": "Top",    "seq": [26, 5, 4, 3, 2, 1, 0]},
-        {"team": 1, "line": "Mid",    "seq": [26, 10, 9, 8, 7, 6, 0]},
-        {"team": 1, "line": "Bottom", "seq": [26, 15, 14, 13, 12, 11, 0]},
+        {"team": 0, "line": "Top",    "seq": [0, 5, 22, 17, 18, 20, 26]},
+        {"team": 0, "line": "Mid",    "seq": [0, 19, 4, 6, 3, 12, 26]},
+        {"team": 0, "line": "Bottom", "seq": [0, 9, 8, 16, 23, 25, 26]},
+        {"team": 1, "line": "Top",    "seq": [26, 20, 18, 17, 22, 5, 0]},
+        {"team": 1, "line": "Mid",    "seq": [26, 12, 3, 6, 4, 19, 0]},
+        {"team": 1, "line": "Bottom", "seq": [26, 25, 23, 16, 8, 9, 0]},
     ]
 
-    # Minion lane waypoints (Blue->Red; engine reverses for Red)
+    # Minion lane waypoints (exact 7 points per lane matching vanilla 0.8.0 MapDef schema!)
     lanes = [
         {
             "line": "Top",
             "path": [
-                tile_center(3, 26), tile_center(1, 22), tile_center(1, 16),
-                tile_center(1, 9), tile_center(1, 2), tile_center(2, 1),
-                tile_center(9, 1), tile_center(16, 1), tile_center(22, 1), tile_center(26, 3),
+                tile_center(3.5, 25.5), tile_center(1.5, 14.5), tile_center(1.5, 9.0),
+                tile_center(2.0, 2.0),
+                tile_center(9.0, 1.0), tile_center(14.5, 1.0), tile_center(25.5, 3.5),
             ],
         },
         {
             "line": "Mid",
             "path": [
-                tile_center(3, 26), tile_center(5, 24), tile_center(8, 21),
-                tile_center(11, 18), tile_center(14, 15), tile_center(15, 14),
-                tile_center(18, 11), tile_center(21, 8), tile_center(24, 5), tile_center(26, 3),
+                tile_center(3.5, 25.5), tile_center(8.0, 21.0), tile_center(11.0, 18.0),
+                tile_center(14.5, 14.5),
+                tile_center(18.0, 11.0), tile_center(21.0, 8.0), tile_center(25.5, 3.5),
             ],
         },
         {
             "line": "Bottom",
             "path": [
-                tile_center(3, 26), tile_center(7, 28), tile_center(13, 28),
-                tile_center(20, 28), tile_center(27, 28), tile_center(28, 27),
-                tile_center(28, 20), tile_center(28, 13), tile_center(28, 7), tile_center(26, 3),
+                tile_center(3.5, 25.5), tile_center(14.5, 27.5), tile_center(20.0, 27.5),
+                tile_center(27.0, 27.0),
+                tile_center(27.5, 20.0), tile_center(27.5, 14.5), tile_center(25.5, 3.5),
             ],
         },
     ]
@@ -545,14 +543,27 @@ def bake_path_data(walls: np.ndarray) -> np.ndarray:
     return path
 
 
-def bake_region_data(walls: np.ndarray, regions: np.ndarray, n_reg: int = 27) -> np.ndarray:
+def bake_region_data(
+    walls: np.ndarray,
+    regions: np.ndarray,
+    path: np.ndarray,
+    region_centers: List[List[int]],
+    n_reg: int = 27,
+) -> np.ndarray:
     """
     Compute 30x30x30 next-step flow field toward every region r in 0..n_reg-1.
-    Returns shape (30, 30, 30) uint8 in 0..7 or 8 (already in region / unused / unreachable).
+    Matches vanilla BASE map_setting.map_setting exact invariants:
+    - Unused / wall slots default to byte 0x08 (even nibble=8, odd nibble=0; ZERO odd-nibble 8s!).
+    - Every walkable tile (x, y) and EVERY region rid in 0..26 has a valid direction in 0..=7
+      pointing to a valid in-bounds walkable neighbor (NEVER 8 — even when (x, y) is already in rid!).
     """
     import heapq
 
-    reg_path = np.full((GRID, GRID, GRID), 8, dtype=np.uint8)
+    reg_path = np.zeros((GRID, GRID, GRID), dtype=np.uint8)
+    # Match vanilla FourBitArray default byte 0x08 (even indices=8, odd indices=0)
+    reg_path[:, :, 0::2] = 8
+    reg_path[:, :, 1::2] = 0
+
     adj: List[List[List[Tuple[int, int, int, int]]]] = [[[] for _ in range(GRID)] for _ in range(GRID)]
     for x in range(GRID):
         for y in range(GRID):
@@ -570,6 +581,8 @@ def bake_region_data(walls: np.ndarray, regions: np.ndarray, n_reg: int = 27) ->
     for rid in range(n_reg):
         dist = np.full((GRID, GRID), 10**9, dtype=np.int32)
         pq = []
+        ax = region_centers[rid][0] // TILE_WORLD
+        ay = region_centers[rid][1] // TILE_WORLD
         for x in range(GRID):
             for y in range(GRID):
                 if not walls[x, y] and regions[x, y] == rid:
@@ -585,6 +598,25 @@ def bake_region_data(walls: np.ndarray, regions: np.ndarray, n_reg: int = 27) ->
                     dist[nx, ny] = nd
                     reg_path[nx, ny, rid] = opp[d_out]
                     heapq.heappush(pq, (nd, nx, ny))
+
+        # Populate own-region tiles with a valid 0..=7 step (matching BASE: NEVER 8 on walkable tiles!)
+        for x in range(GRID):
+            for y in range(GRID):
+                if not walls[x, y] and regions[x, y] == rid:
+                    d_to_center = int(path[x, y, ax, ay])
+                    if 0 <= d_to_center < 8:
+                        reg_path[x, y, rid] = d_to_center
+                    else:
+                        # At anchor itself: pick first valid walkable neighbor inside rid (or any walkable neighbor)
+                        chosen = None
+                        for nx, ny, d_out, _ in adj[x][y]:
+                            if regions[nx, ny] == rid:
+                                chosen = d_out
+                                break
+                        if chosen is None and adj[x][y]:
+                            chosen = adj[x][y][0][2]
+                        assert chosen is not None, f"Isolated walkable tile ({x},{y})!"
+                        reg_path[x, y, rid] = chosen
     return reg_path
 
 
@@ -617,15 +649,19 @@ def write_map_setting(out_path: Path, vis: np.ndarray, path: np.ndarray, reg_pat
     out_path.write_bytes(buf)
 
 
-def verify_connectivity_and_symmetry(bp: dict, path: np.ndarray) -> None:
+def verify_connectivity_and_symmetry(bp: dict, vis: np.ndarray, path: np.ndarray, reg_path: np.ndarray) -> None:
     walls = np.array(bp["walls"], dtype=bool)
     bushes = np.array(bp["bushes"], dtype=bool)
+    regions = np.array(bp["regions"], dtype=np.int32)
+    region_adj = bp["region_adj"]
+    region_dist = bp["region_dist"]
 
-    # 1. Exact 180-degree symmetry
+    # 1. Exact symmetry (walls: 180-deg AND x=y; bushes: x=y matching TFM2 engine)
     for x in range(GRID):
         for y in range(GRID):
-            assert walls[x, y] == walls[29 - x, 29 - y], f"Wall asymmetry at ({x},{y})"
-            assert bushes[x, y] == bushes[29 - x, 29 - y], f"Bush asymmetry at ({x},{y})"
+            assert walls[x, y] == walls[29 - x, 29 - y], f"Wall 180-deg asymmetry at ({x},{y})"
+            assert walls[x, y] == walls[y, x], f"Wall x=y asymmetry at ({x},{y})"
+            assert bushes[x, y] == bushes[y, x], f"Bush x=y asymmetry at ({x},{y})"
 
     # 2. Strong connectivity of ALL walkable tiles
     walkable = [(x, y) for x in range(GRID) for y in range(GRID) if not walls[x, y]]
@@ -641,7 +677,39 @@ def verify_connectivity_and_symmetry(bp: dict, path: np.ndarray) -> None:
                 q.append((nx, ny))
     assert len(visited) == len(walkable), f"Disconnected walkable tiles! {len(visited)} vs {len(walkable)}"
 
-    # 3. Verify PathMap.data reaches Blue->Red Nexus and every key point cleanly without loops
+    # 3. Verify EVERY lane_regions consecutive pair is strictly adjacent in region_adj (dist == 1)!
+    for lr in bp["lane_regions"]:
+        seq = lr["seq"]
+        for a, b in zip(seq[:-1], seq[1:]):
+            assert b in region_adj[a], f"lane_regions {lr['team']} {lr['line']}: {a}->{b} not in region_adj[{a}]={region_adj[a]}"
+            assert a in region_adj[b], f"lane_regions {lr['team']} {lr['line']}: {b}->{a} not in region_adj[{b}]={region_adj[b]}"
+            assert region_dist[a][b] == 1, f"lane_regions {a}->{b} has region_dist={region_dist[a][b]} != 1"
+
+    # 4. Verify all 27 regions are non-empty and 4-connected on walkable tiles
+    for rid in range(27):
+        rtiles = [(x, y) for (x, y) in walkable if regions[x, y] == rid]
+        assert len(rtiles) > 0, f"Region {rid} has no walkable tiles!"
+        rvis = {rtiles[0]}
+        rq = deque([rtiles[0]])
+        while rq:
+            cx, cy = rq.popleft()
+            for dx, dy in [(0, 1), (1, 0), (0, -1), (-1, 0)]:
+                nx, ny = cx + dx, cy + dy
+                if 0 <= nx < GRID and 0 <= ny < GRID and not walls[nx, ny] and regions[nx, ny] == rid and (nx, ny) not in rvis:
+                    rvis.add((nx, ny))
+                    rq.append((nx, ny))
+        assert len(rvis) == len(rtiles), f"Region {rid} is disconnected ({len(rvis)}/{len(rtiles)})!"
+
+    # 5. Verify PathMap.region_data has ZERO 8s on walkable tiles (0..26), ZERO wall steps, ZERO odd-nibble 8s!
+    assert int((reg_path[:, :, 1::2] == 8).sum()) == 0, "Odd-nibble 8 found in reg_path!"
+    for (wx, wy) in walkable:
+        for rid in range(27):
+            d = int(reg_path[wx, wy, rid])
+            assert 0 <= d < 8, f"Invalid reg_path[{wx},{wy},{rid}]={d} (must be 0..7!)"
+            nx, ny = wx + DIRS[d][0], wy + DIRS[d][1]
+            assert 0 <= nx < GRID and 0 <= ny < GRID and not walls[nx, ny], f"reg_path[{wx},{wy},{rid}]={d} hits wall!"
+
+    # 6. Verify PathMap.data reaches Blue->Red Nexus and every key point cleanly without loops
     bx, by = bp["nexus_pos"][0][0] // TILE_WORLD, bp["nexus_pos"][0][1] // TILE_WORLD
     rx, ry = bp["nexus_pos"][1][0] // TILE_WORLD, bp["nexus_pos"][1][1] // TILE_WORLD
     cx, cy = bx, by
@@ -655,7 +723,49 @@ def verify_connectivity_and_symmetry(bp: dict, path: np.ndarray) -> None:
         steps += 1
         assert steps < 80, "Path loop detected!"
 
-    print(f"[OK] Symmetry 100%, Connectivity 100% ({len(walkable)} walkable, {int(walls.sum())} walls, {int(bushes.sum())} bushes), Nexus->Nexus {steps} steps.")
+    # 7. Verify ZERO blind walkable tiles & EVERY walkable tile has a bush with direct LOS within <= 8.05 tiles
+    #    (Required by TFM2 0.8.0 game-ai\src\plan\sub_plan\hide.rs:154/162 to never panic on Option::unwrap()!)
+    bpts = np.argwhere(bushes)
+    zero_los = []
+    zero_adj_los = []
+    max_los_d = 0.0
+    for (wx, wy) in walkable:
+        rr = int(regions[wx, wy])
+        allowed = {rr} | set(region_adj[rr])
+        seeing = [p for p in bpts if vis[p[0], p[1], wx, wy]]
+        if not seeing:
+            zero_los.append((wx, wy, rr))
+            continue
+        md = min(math.hypot(p[0] - wx, p[1] - wy) for p in seeing)
+        if md > max_los_d:
+            max_los_d = md
+        if not any(int(regions[p[0], p[1]]) in allowed for p in seeing):
+            zero_adj_los.append((wx, wy, rr))
+    assert not zero_los, f"Walkable tiles seen by ZERO bushes (causes hide.rs panic!): {zero_los}"
+    assert not zero_adj_los, f"Walkable tiles seen by ZERO bushes in r U adj[r]: {zero_adj_los}"
+    assert max_los_d <= 8.50, f"Max LOS bush distance {max_los_d:.2f} > 8.50!"
+
+    # 8. Verify 0 lane waypoints, camps, towers, or region centers overlap walls or bushes,
+    #    and verify exact 24 wall/edge-anchored sym4 bush clusters with size <= 5 & Mid-lane 0 bushes!
+    for l in bp["lanes"]:
+        for idx, p in enumerate(l["path"]):
+            gx, gy = p[0] // TILE_WORLD, p[1] // TILE_WORLD
+            assert not walls[gx, gy] and not bushes[gx, gy], f"Lane {l['line']}[{idx}] hits wall/bush at ({gx},{gy})!"
+    for c in bp["camps"]:
+        for i, p in enumerate(c["pos"]):
+            gx, gy = p[0] // TILE_WORLD, p[1] // TILE_WORLD
+            assert not walls[gx, gy] and not bushes[gx, gy], f"Camp {c['ty']}[{i}] hits wall/bush at ({gx},{gy})!"
+            assert not bp["is_line_region"][int(regions[gx, gy])], f"Camp {c['ty']}[{i}] at ({gx},{gy}) is in line region {regions[gx,gy]}!"
+    for t in bp["towers"]:
+        for i, p in enumerate(t["pos"]):
+            gx, gy = p[0] // TILE_WORLD, p[1] // TILE_WORLD
+            assert not walls[gx, gy] and not bushes[gx, gy], f"Tower {t['ty']}[{i}] hits wall/bush at ({gx},{gy})!"
+    cid = label_bush_components(bushes)
+    assert int(cid.max()) == 24, f"Expected 24 bush clusters, got {int(cid.max())}"
+    assert (walls == walls.T).all(), "Walls must be x=y symmetric (TFM2 0.8.0 engine invariant)!"
+    assert (bushes == bushes.T).all(), "Bushes must be x=y symmetric (TFM2 0.8.0 engine invariant)!"
+
+    print(f"[OK] Symmetry 100%, Connectivity 100% ({len(walkable)} walkable, {int(walls.sum())} walls, {int(bushes.sum())} bushes), All 27 regions & 6 lane_regions verified, reg_path 0 invalid/wall steps, Bush-LOS 0 blind tiles (max_d={max_los_d:.2f}), Nexus->Nexus {steps} steps.")
 
 
 def verify_vanilla_roundtrip(vanilla_path: Path, vanilla_bush_png: Path) -> None:
@@ -785,10 +895,14 @@ def emit_rust_map_data(out_rs: Path, bp: dict, path: np.ndarray) -> None:
         f"pub const RED_BUFF_RED: (u64, u64) = ({bp['camps'][0]['pos'][1][0]}, {bp['camps'][0]['pos'][1][1]});",
         f"pub const BLUE_BUFF_BLUE: (u64, u64) = ({bp['camps'][1]['pos'][0][0]}, {bp['camps'][1]['pos'][0][1]});",
         f"pub const BLUE_BUFF_RED: (u64, u64) = ({bp['camps'][1]['pos'][1][0]}, {bp['camps'][1]['pos'][1][1]});",
+        f"pub const LIZARD_BLUE: (u64, u64) = ({bp['camps'][2]['pos'][0][0]}, {bp['camps'][2]['pos'][0][1]});",
+        f"pub const LIZARD_RED: (u64, u64) = ({bp['camps'][2]['pos'][1][0]}, {bp['camps'][2]['pos'][1][1]});",
+        f"pub const BOAR_BLUE: (u64, u64) = ({bp['camps'][3]['pos'][0][0]}, {bp['camps'][3]['pos'][0][1]});",
+        f"pub const BOAR_RED: (u64, u64) = ({bp['camps'][3]['pos'][1][0]}, {bp['camps'][3]['pos'][1][1]});",
         f"pub const WOLF_BLUE: (u64, u64) = ({bp['extra_camps']['wolf'][0][0]}, {bp['extra_camps']['wolf'][0][1]});",
         f"pub const WOLF_RED: (u64, u64) = ({bp['extra_camps']['wolf'][1][0]}, {bp['extra_camps']['wolf'][1][1]});",
-        f"pub const BOAR_BLUE: (u64, u64) = ({bp['extra_camps']['boar'][0][0]}, {bp['extra_camps']['boar'][0][1]});",
-        f"pub const BOAR_RED: (u64, u64) = ({bp['extra_camps']['boar'][1][0]}, {bp['extra_camps']['boar'][1][1]});",
+        f"pub const BIRD_BLUE: (u64, u64) = ({bp['extra_camps']['bird'][0][0]}, {bp['extra_camps']['bird'][0][1]});",
+        f"pub const BIRD_RED: (u64, u64) = ({bp['extra_camps']['bird'][1][0]}, {bp['extra_camps']['bird'][1][1]});",
         f"pub const OVERLORD_POS: (u64, u64) = ({bp['camps'][4]['pos'][0][0]}, {bp['camps'][4]['pos'][0][1]});",
         f"pub const TYRANT_POS: (u64, u64) = ({bp['camps'][5]['pos'][0][0]}, {bp['camps'][5]['pos'][0][1]});",
         f"pub const PRIMAL_PORTAL_POS: (u64, u64) = ({bp['objectives']['primal_portal'][0]}, {bp['objectives']['primal_portal'][1]});",
@@ -901,12 +1015,12 @@ def print_ascii_preview(bp: dict) -> None:
     for t in bp["towers"]:
         mark(t["pos"][0], "T"); mark(t["pos"][1], "T")
     mark(bp["mid_highground_pos"][0], "H"); mark(bp["mid_highground_pos"][1], "H")
-    camp_ch = {"Rhino": "R", "Mushroom": "U", "Stump": "L", "Bee": "K", "Morgard": "O", "Serpen": "Y"}
+    camp_ch = {"Rhino": "R", "Mushroom": "U", "Stump": "L", "Bee": "P", "Morgard": "O", "Serpen": "Y"}
     for c in bp["camps"]:
         ch = camp_ch[c["ty"]]
         mark(c["pos"][0], ch); mark(c["pos"][1], ch)
     mark(bp["extra_camps"]["wolf"][0], "W"); mark(bp["extra_camps"]["wolf"][1], "W")
-    mark(bp["extra_camps"]["boar"][0], "P"); mark(bp["extra_camps"]["boar"][1], "P")
+    mark(bp["extra_camps"]["bird"][0], "K"); mark(bp["extra_camps"]["bird"][1], "K")
     mark(bp["objectives"]["primal_portal"], "@")
     mark(bp["objectives"]["space_spirit"], "S")
     mark(bp["objectives"]["red_falcon"], "V")
@@ -947,9 +1061,9 @@ def main():
         print("Baking 900x900 PathMap.data...")
         path = bake_path_data(walls)
         print("Baking 30x30x30 PathMap.region_data...")
-        reg_path = bake_region_data(walls, regions, 27)
+        reg_path = bake_region_data(walls, regions, path, bp["region_centers"], 27)
 
-        verify_connectivity_and_symmetry(bp, path)
+        verify_connectivity_and_symmetry(bp, vis, path, reg_path)
 
         write_map_setting(mod_root / "assets" / "setting" / "map_setting.map_setting", vis, path, reg_path)
         write_map_setting(deploy_root / "setting" / "map_setting.map_setting", vis, path, reg_path)

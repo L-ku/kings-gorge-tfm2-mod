@@ -96,14 +96,17 @@ pub fn execute_spell(sim: &mut StableSim<'_>, req: &SpellCastRequest, _cfg: &Kin
 
     match req.spell {
         SummonerSpell::Flash => {
-            // Blink up to 110,000 world units toward `target_pos`, snapping out of walls cleanly!
+            // Blink up to 110,000 world units toward `target_pos`, snapping to the exact center
+            // of a walkable tile so the champion hitbox (radius 10k) never clips adjacent cliff walls!
             let dx = req.target_pos.0 as i64 - cx as i64;
             let dy = req.target_pos.1 as i64 - cy as i64;
             let dist = ((dx * dx + dy * dy) as f64).sqrt().max(1.0);
             let step = dist.min(115_000.0);
             let nx = (cx as f64 + (dx as f64 / dist) * step).clamp(16_000.0, 944_000.0) as u64;
             let ny = (cy as f64 + (dy as f64 / dist) * step).clamp(16_000.0, 944_000.0) as u64;
-            let (sx, sy) = map_data::nearest_walkable(nx, ny);
+            let (wx, wy) = map_data::nearest_walkable(nx, ny);
+            let sx = (wx / map_data::TILE_WORLD).min(29) * map_data::TILE_WORLD + map_data::TILE_WORLD / 2;
+            let sy = (wy / map_data::TILE_WORLD).min(29) * map_data::TILE_WORLD + map_data::TILE_WORLD / 2;
             sim.entity_set_pos(req.caster_entity, sx, sy);
             if visible {
                 push_sfx("kg_flash");

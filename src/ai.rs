@@ -10,9 +10,7 @@
 //! - 8 of 10 Summoner Spells + PvP preemption + lower-map roam checks run 100% in L1 CPU cache
 //!   with ZERO FFI calls into `StableSim`!
 
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::Instant;
 
 use mod_api_stable::{
     InputKindV1, InputTargetV1, InputV1, LaneV1, StableAiContext, StableAiInit, StablePlayerAi,
@@ -23,7 +21,7 @@ use crate::config::{
 };
 use crate::map_data;
 use crate::state::{
-    get_sim_bridge, perf, queue_spell_cast_in, sim_key, AiObjectives, ChampSnap, SimKey, SimSlot,
+    get_sim_bridge, queue_spell_cast_in, sim_key, AiObjectives, ChampSnap, SimKey, SimSlot,
     SpellCastRequest,
 };
 use crate::summoner::dist_sq_pos;
@@ -139,16 +137,17 @@ impl StablePlayerAi for KingsGorgePlayerAi {
         // - Walking on task: reuse smooth `cached_input` for 6 ticks (10 Hz)
         // - Actively attacking in range: 20 Hz (3 ticks)
         if tick < self.rethink_at_tick {
-            return if self.task == AiTask::None { None } else { self.cached_input };
+            if self.task != AiTask::None {
+                if let Some(inp) = self.cached_input {
+                    // NEVER replay stale Action/Skill inputs across ticks; only smooth Move inputs if still valid!
+                    if inp.kind == InputKindV1::Move.code() && ctx.is_valid_input(&inp) {
+                        return Some(inp);
+                    }
+                }
+            }
+            return None;
         }
-        let t_ai = Instant::now();
-        let prof = perf();
-        prof.ai_total_calls.fetch_add(12, Ordering::Relaxed);
-        prof.ai_active_calls.fetch_add(1, Ordering::Relaxed);
-
-        let out = self.think_active(ctx, tick);
-        prof.ai_ns.fetch_add(t_ai.elapsed().as_nanos() as u64, Ordering::Relaxed);
-        out
+        self.think_active(ctx, tick)
     }
 }
 
@@ -291,9 +290,11 @@ impl KingsGorgePlayerAi {
             {
                 let away = map_data::next_waypoint(sx, sy, map_data::OVERLORD_POS.0, map_data::OVERLORD_POS.1);
                 let inp = InputV1::move_to(away.0, away.1);
-                self.cached_input = Some(inp);
-                self.rethink_at_tick = tick + 6;
-                return Some(inp);
+                if ctx.is_valid_input(&inp) {
+                    self.cached_input = Some(inp);
+                    self.rethink_at_tick = tick + 6;
+                    return Some(inp);
+                }
             }
             if near_red
                 && has_nearby_lane_ally_cached(&obj.champs[..n], me.team, LaneV1::Bottom, my_red, 140_000)
@@ -301,9 +302,11 @@ impl KingsGorgePlayerAi {
             {
                 let away = map_data::next_waypoint(sx, sy, map_data::TYRANT_POS.0, map_data::TYRANT_POS.1);
                 let inp = InputV1::move_to(away.0, away.1);
-                self.cached_input = Some(inp);
-                self.rethink_at_tick = tick + 6;
-                return Some(inp);
+                if ctx.is_valid_input(&inp) {
+                    self.cached_input = Some(inp);
+                    self.rethink_at_tick = tick + 6;
+                    return Some(inp);
+                }
             }
         }
 
@@ -340,11 +343,17 @@ impl KingsGorgePlayerAi {
                     None
                 } else {
                     let d2 = dist_sq_pos(sx, sy, x, y);
-                    if d2 <= 22_000u64 * 22_000u64 {
-                        Some(InputV1::move_to(x, y))
+                    let target_pt = if d2 <= 22_000u64 * 22_000u64 {
+                        (x, y)
                     } else {
-                        let wp = map_data::next_waypoint(sx, sy, x, y);
-                        Some(InputV1::move_to(wp.0, wp.1))
+                        map_data::next_waypoint(sx, sy, x, y)
+                    };
+                    let mv = InputV1::move_to(target_pt.0, target_pt.1);
+                    if ctx.is_valid_input(&mv) {
+                        Some(mv)
+                    } else {
+                        let direct = InputV1::move_to(x, y);
+                        ctx.is_valid_input(&direct).then_some(direct)
                     }
                 }
             }
@@ -369,24 +378,26 @@ impl KingsGorgePlayerAi {
                     let mut chosen = None;
                     if d2 <= 135_000u64 * 135_000u64 {
                         in_combat_range = true;
-                        let target_ref = InputTargetV1::target(id);
-                        let pos_ref = InputTargetV1::pos(tx, ty);
-                        for candidate in [
-                            InputV1::action(InputKindV1::Skill, target_ref),
-                            InputV1::action(InputKindV1::Skill2, target_ref),
-                            InputV1::action(InputKindV1::Attack, target_ref),
-                            InputV1::action(InputKindV1::Skill, pos_ref),
-                            InputV1::action(InputKindV1::Skill2, pos_ref),
-                        ] {
-                            if ctx.is_valid_input(&candidate) {
-                                chosen = Some(candidate);
-                                break;
-                            }
+                        // Use ONLY validated basic Attack on custom units (never force Skill/Skill2 with guessed
+                        // InputTargetV1 variants, which can panic champion-specific skill handlers!).
+                        let atk = InputV1::action(InputKindV1::Attack, InputTargetV1::target(id));
+                        if ctx.is_valid_input(&atk) {
+                            chosen = Some(atk);
                         }
                     }
                     chosen.or_else(|| {
+                        if in_combat_range && d2 <= 45_000u64 * 45_000u64 {
+                            // Already in melee/attack range while auto-attack is on swing CD: yield cleanly to native AI
+                            return None;
+                        }
                         let wp = map_data::next_waypoint(sx, sy, tx, ty);
-                        Some(InputV1::move_to(wp.0, wp.1))
+                        let mv = InputV1::move_to(wp.0, wp.1);
+                        if ctx.is_valid_input(&mv) {
+                            Some(mv)
+                        } else {
+                            let direct = InputV1::move_to(tx, ty);
+                            ctx.is_valid_input(&direct).then_some(direct)
+                        }
                     })
                 }
             }
@@ -399,7 +410,8 @@ impl KingsGorgePlayerAi {
         } else {
             tick + 6
         };
-        self.cached_input = out;
+        // Cache ONLY validated Move inputs; never cache Attack/Skill actions across ticks!
+        self.cached_input = out.filter(|i| i.kind == InputKindV1::Move.code());
         out
     }
 }
@@ -445,11 +457,11 @@ fn pick_best_task(
         }
     }
 
-    // 3. Jungler 6-Camp Clear: Wolf & Boar
+    // 3. Jungler 6-Camp Clear: Wolf & Single Bird (烈雉; 3-Boar/三猪 is farmed natively as `bee_monster`!)
     if lane == Some(LaneV1::Jungle) && hp_pct >= 42 {
         let candidates = [
             (obj.wolf_id[team], if team == 0 { map_data::WOLF_BLUE } else { map_data::WOLF_RED }),
-            (obj.boar_id[team], if team == 0 { map_data::BOAR_BLUE } else { map_data::BOAR_RED }),
+            (obj.bird_id[team], if team == 0 { map_data::BIRD_BLUE } else { map_data::BIRD_RED }),
         ];
         let mut best: Option<(usize, u64, u64, u64)> = None;
         for (eid, (cx, cy)) in candidates {

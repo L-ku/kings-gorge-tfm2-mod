@@ -221,7 +221,10 @@ mod tests {
 
     #[test]
     fn sfx_and_banner_queues_enforce_bounded_memory() {
-        for _ in 0..20 {
+        let key = state::SimKey { origin_kind: 2, match_id: 999, replay_id: u64::MAX, set_index: 0, seed: 0 };
+        state::reset_visible_bus(key);
+        for i in 0..600 {
+            state::set_visible_record_tick(i * 12);
             state::push_sfx("kg_buff_get");
             state::push_banner(state::BannerEvent {
                 title: "t".to_string(),
@@ -232,8 +235,11 @@ mod tests {
             });
         }
         let b = state::bus().lock().unwrap();
-        assert!(b.pending_sfx.len() <= 8);
-        assert!(b.banners.len() <= 12);
+        assert!(b.timed_sfx.len() <= 512);
+        assert!(b.timed_banners.len() <= 128);
+        assert_eq!(hud::parse_clock_mm_ss("02:21"), Some(141));
+        assert_eq!(hud::parse_clock_mm_ss("00:04"), Some(4));
+        assert_eq!(hud::parse_clock_mm_ss("bad"), None);
     }
 
     #[test]
@@ -283,6 +289,32 @@ mod tests {
         let row29: Vec<usize> = r_rows[29].split(',').map(|s| s.parse().unwrap()).collect();
         assert_eq!(row0[29], 26, "top-right (y=0,x=29) must be Red Nexus region 26");
         assert_eq!(row29[0], 0, "bottom-left (y=29,x=0) must be Blue Nexus region 0");
+
+        // Verify EVERY consecutive pair in all 6 lane_regions is strictly adjacent in REGION_ADJ_JSON!
+        let adj_lists: Vec<Vec<usize>> = map_data::REGION_ADJ_JSON[2..map_data::REGION_ADJ_JSON.len() - 2]
+            .split("],[")
+            .map(|s| s.split(',').map(|n| n.parse().unwrap()).collect())
+            .collect();
+        assert_eq!(adj_lists.len(), 27);
+        // Parse every `"seq":[...]` directly from `LANE_REGIONS_JSON` and verify strict adjacency!
+        let mut rest = map_data::LANE_REGIONS_JSON;
+        let mut seq_count = 0usize;
+        while let Some(pos) = rest.find("\"seq\":[") {
+            let after = &rest[pos + 7..];
+            let end = after.find(']').expect("closing ] for lane_regions seq");
+            let seq: Vec<usize> = after[..end].split(',').map(|n| n.parse().unwrap()).collect();
+            assert_eq!(seq.len(), 7, "expected 7 regions per lane sequence");
+            for w in seq.windows(2) {
+                assert!(
+                    adj_lists[w[0]].contains(&w[1]),
+                    "lane_region step {} -> {} missing from region_adj[{}]={:?}",
+                    w[0], w[1], w[0], adj_lists[w[0]]
+                );
+            }
+            seq_count += 1;
+            rest = &after[end + 1..];
+        }
+        assert_eq!(seq_count, 6, "expected 6 lane_regions sequences");
     }
 
     #[test]

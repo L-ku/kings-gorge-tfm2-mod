@@ -15,9 +15,8 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Instant;
 
 use mod_api_stable::{
     AttackTypeV1, DamageTypeV1, EntityKindV1, LaneV1, SimOriginKindV1, StableMatchHook, StableSim,
@@ -31,9 +30,10 @@ use crate::config::{
 use crate::map_data;
 use crate::map_def::{NEEDS_SDK_EXTRA_CAMPS, NEEDS_SDK_MID_HG};
 use crate::state::{
-    bus, mark_hud_data, perf, push_banner, push_sfx, push_vfx, record_completed_match,
-    register_sim_bridge, remove_sim_bridge, sim_key, BannerEvent, BuffVisual, ChampSnap,
-    DragonPhase, PortalVisual, RenderSnapshot, SimKey, SimSlot, VfxEvent, VfxKind, VisionVisual,
+    bus, is_active_visible_sim, push_banner, push_sfx, push_vfx, register_sim_bridge,
+    remove_sim_bridge, reset_visible_bus, set_visible_record_tick, sim_key, BannerEvent,
+    BuffVisual, ChampSnap, DragonPhase, PortalVisual, RenderSnapshot, SimKey, SimSlot, VfxEvent,
+    VfxKind, VisionVisual,
 };
 use crate::summoner::{dist_sq_pos, execute_spell, make_timed_buff, resolve_lane_spell};
 
@@ -98,11 +98,6 @@ impl UnifiedScan {
 
 struct MatchRuntime {
     seq: u64,
-    started_at: Instant,
-    last_tick_at: Instant,
-    last_tick: usize,
-    max_entities: usize,
-    max_alive_entities: usize,
     match_active: bool,
     cfg: KingsGorgeConfig,
     bridge: Arc<SimSlot>,
@@ -129,11 +124,11 @@ struct MatchRuntime {
     mid_hg_atk: usize,
     mid_hg_enemy_near: [bool; 2],
 
-    /// Extra Jungle Camps (Wolf & Boar)
+    /// Extra Jungle Camps (Wolf & Single Firebird/烈雉 — 3-unit Boars/三猪 use native `bee_monster`!)
     wolf_id: [usize; 2],
     wolf_respawn: [usize; 2],
-    boar_id: [usize; 2],
-    boar_respawn: [usize; 2],
+    bird_id: [usize; 2],
+    bird_respawn: [usize; 2],
 
     /// 6 T1 Heal Packs (0..3 Blue, 3..6 Red)
     heal_ready: [bool; 6],
@@ -149,9 +144,10 @@ struct MatchRuntime {
     portal_channeler: usize,
     portal_channel_start: usize,
 
-    /// Farm Lane Red Falcon
+    /// Farm Lane Red Falcon (respawns every 70s / 35s FastHalf until 4:00 / 2:00 FastHalf!)
     red_falcon_id: usize,
-    red_falcon_spawned: bool,
+    red_falcon_respawn: usize,
+    red_falcon_spawns: usize,
     red_falcon_last_kb: usize,
 
     /// 4 Vision Spirits (Blue Top, Blue Bot, Red Top, Red Bot)
@@ -193,20 +189,16 @@ struct MatchRuntime {
     last_turret_warn: usize,
     last_crystal_warn: usize,
 
+    last_seen_entity_count: usize,
+
     /// Pre-allocated unified entity scan buffers
     scan: UnifiedScan,
 }
 
 impl MatchRuntime {
     fn new(seq: u64, cfg: KingsGorgeConfig, bridge: Arc<SimSlot>) -> Self {
-        let now = Instant::now();
         Self {
             seq,
-            started_at: now,
-            last_tick_at: now,
-            last_tick: 0,
-            max_entities: 0,
-            max_alive_entities: 0,
             match_active: true,
             cfg,
             bridge,
@@ -227,8 +219,8 @@ impl MatchRuntime {
             mid_hg_enemy_near: [false; 2],
             wolf_id: [usize::MAX; 2],
             wolf_respawn: [600; 2],
-            boar_id: [usize::MAX; 2],
-            boar_respawn: [600; 2],
+            bird_id: [usize::MAX; 2],
+            bird_respawn: [600; 2],
             heal_ready: [false; 6],
             heal_respawn: [1800; 6],
             space_spirit_id: usize::MAX,
@@ -240,7 +232,8 @@ impl MatchRuntime {
             portal_channeler: usize::MAX,
             portal_channel_start: 0,
             red_falcon_id: usize::MAX,
-            red_falcon_spawned: false,
+            red_falcon_respawn: 600,
+            red_falcon_spawns: 0,
             red_falcon_last_kb: 0,
             vision: [VisionSpirit::default(); 4],
             any_vision_active: false,
@@ -269,6 +262,7 @@ impl MatchRuntime {
             hg_alive_mask: [0b111, 0b111],
             last_turret_warn: 0,
             last_crystal_warn: 0,
+            last_seen_entity_count: 0,
             scan: UnifiedScan {
                 minions: Vec::with_capacity(48),
                 towers: Vec::with_capacity(18),
@@ -280,7 +274,6 @@ impl MatchRuntime {
 }
 
 static NEXT_RT_SEQ: AtomicU64 = AtomicU64::new(1);
-static PEAK_CONCURRENT_SIMS: AtomicUsize = AtomicUsize::new(0);
 
 type RtHandle = (Arc<SimSlot>, Arc<Mutex<MatchRuntime>>);
 
@@ -359,29 +352,9 @@ impl StableMatchHook for KingsGorgeMatchHook {
         if sim.player_count() != 10 {
             return;
         }
-        let t_start = Instant::now();
 
-        // If this worker thread previously finished a match whose final tick wasn't a multiple of 12,
-        // flush its exact wall-clock duration (using `last_tick_at - started_at`, NOT idle gap!)
-        let prev_key = TL_RT.with(|cell| {
-            let b = cell.borrow();
-            if let Some((pk, (_, prev_rt))) = b.as_ref() {
-                if let Ok(g) = prev_rt.try_lock() {
-                    if g.last_tick >= 600 {
-                        let wall = g.last_tick_at.saturating_duration_since(g.started_at).as_millis() as u64;
-                        record_completed_match(
-                            g.last_tick,
-                            wall,
-                            g.max_entities,
-                            g.max_alive_entities,
-                            PEAK_CONCURRENT_SIMS.load(Ordering::Relaxed),
-                        );
-                        return Some(*pk);
-                    }
-                }
-            }
-            None
-        });
+        // Clean up any previous match left on this worker thread whose final tick wasn't a multiple of 12.
+        let prev_key = TL_RT.with(|cell| cell.borrow().as_ref().map(|(pk, _)| *pk));
         if let Some(pk) = prev_key {
             self.remove_rt(pk);
         }
@@ -397,7 +370,8 @@ impl StableMatchHook for KingsGorgeMatchHook {
         rt.red_camp_respawn = [camp_first; 2];
         rt.blue_camp_respawn = [camp_first; 2];
         rt.wolf_respawn = [camp_first; 2];
-        rt.boar_respawn = [camp_first; 2];
+        rt.bird_respawn = [camp_first; 2];
+        rt.red_falcon_respawn = camp_first;
         rt.heal_respawn = [cfg.sec_to_ticks(60); 6];
         rt.space_spirit_respawn = cfg.sec_to_ticks(60);
         rt.tyrant_respawn = 7_200; // 2:00 (matches vanilla serpen first_spawn_tick)
@@ -435,10 +409,11 @@ impl StableMatchHook for KingsGorgeMatchHook {
             }
         }
 
-        // Spawn 9th Tower (Mid Highground Tower) aligned to vanilla TFM2 2000-HP tower stats!
+        // Spawn 9th Tower (Mid Highground Tower) with brisk vanilla-aligned HP so mid pushes stay lively!
         if NEEDS_SDK_MID_HG.load(Ordering::Relaxed) {
             let mut tower_stat = native_tower_stat;
-            tower_stat.defence = tower_stat.defence.min(65);
+            tower_stat.hp = ((tower_stat.hp * 80) / 100).max(1400);
+            tower_stat.defence = tower_stat.defence.min(45);
             tower_stat.move_speed = 0;
             tower_stat.hp_regen = 0;
             rt.mid_hg_atk = tower_stat.attack.max(120);
@@ -467,6 +442,9 @@ impl StableMatchHook for KingsGorgeMatchHook {
 
         snapshot_alive_champions(sim, &mut rt);
         let visible = is_visible_sim(sim);
+        if visible {
+            reset_visible_bus(key);
+        }
         sync_bus_state(&rt, 0, visible);
         if visible && cfg.rules.banners {
             push_banner(BannerEvent {
@@ -485,28 +463,20 @@ impl StableMatchHook for KingsGorgeMatchHook {
                 map.retain(|_, (_, v)| v.try_lock().map_or(true, |g| g.seq >= cutoff));
             }
             map.insert(key, (bridge.clone(), rt_arc.clone()));
-            let cur_len = map.len();
-            let _ = PEAK_CONCURRENT_SIMS.fetch_max(cur_len, Ordering::Relaxed);
         }
         TL_RT.with(|cell| {
             *cell.borrow_mut() = Some((key, (bridge, rt_arc)));
         });
-        let p = perf();
-        p.start_calls.fetch_add(1, Ordering::Relaxed);
-        p.start_ns.fetch_add(t_start.elapsed().as_nanos() as u64, Ordering::Relaxed);
     }
 
     fn on_match_tick(&self, sim: &mut StableSim<'_>, rng_seed: u64) {
-        // ULTRA-FAST DETERMINISTIC GATE:
-        // 11 out of 12 ticks (91.7% of the entire match!) exit after ONE single integer check!
         let tick = sim.tick();
-        if tick % 12 != 0 {
+        let ended = sim.is_end();
+        // ULTRA-FAST DETERMINISTIC GATE:
+        // 11 out of 12 ticks exit after ONE integer check + ONE bool check!
+        if !ended && tick % 12 != 0 {
             return;
         }
-        let t0 = Instant::now();
-        let p = perf();
-        p.tick_total_calls.fetch_add(12, Ordering::Relaxed);
-        p.tick_active_calls.fetch_add(1, Ordering::Relaxed);
 
         let key = sim_key(sim);
         let Some((bridge, rt_arc)) = self.lookup_rt(key) else {
@@ -517,9 +487,15 @@ impl StableMatchHook for KingsGorgeMatchHook {
         if !rt.match_active {
             return;
         }
-        rt.last_tick = tick;
-        rt.last_tick_at = t0;
-        let visible = is_visible_sim(sim);
+        if ended {
+            drop(rt);
+            self.remove_rt(key);
+            return;
+        }
+        let visible = is_visible_sim(sim) && is_active_visible_sim(key);
+        if visible {
+            set_visible_record_tick(tick);
+        }
 
         // 1. Execute queued Summoner Spells (isolated per-sim, 5 Hz = <=0.2s deterministic response!)
         if bridge.has_pending_spells.load(Ordering::Acquire) {
@@ -542,7 +518,15 @@ impl StableMatchHook for KingsGorgeMatchHook {
             }
         }
 
-        // 2. Capture ALL 10 alive champions ONCE every 12 ticks (shared with ALL 10 AI players -> 0 AI FFI loops!)
+        // 2. Relocate any freshly spawned/respawned native Jungle / Serpen / Epic monsters from TFM2 0.8.0's
+        //    hardcoded vanilla spawn coordinates onto our exact King's Gorge runes & dragon medallions!
+        let cur_ecnt = sim.entity_count();
+        if cur_ecnt != rt.last_seen_entity_count || tick % 48 == 0 || tick == 600 || tick == 7200 || tick == 12000 {
+            rt.last_seen_entity_count = cur_ecnt;
+            relocate_native_neutrals_to_kings_gorge(sim);
+        }
+
+        // 3. Capture ALL 10 alive champions ONCE every 12 ticks (shared with ALL 10 AI players -> 0 AI FFI loops!)
         snapshot_alive_champions(sim, &mut rt);
 
         // 3. Fast-cadence systems (5 Hz / 2.5 Hz using the cached champion snapshot!)
@@ -601,20 +585,108 @@ impl StableMatchHook for KingsGorgeMatchHook {
 
         // 6. Publish cached champion snapshot + AI objectives to THIS sim's isolated bridge (and HUD ONLY if visible!)
         sync_bus_state(&rt, tick, visible);
-        p.tick_ns.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
+}
 
-        if sim.is_end() {
-            let wall = rt.started_at.elapsed().as_millis() as u64;
-            record_completed_match(
-                tick,
-                wall,
-                rt.max_entities,
-                rt.max_alive_entities,
-                PEAK_CONCURRENT_SIMS.load(Ordering::Relaxed),
-            );
-            drop(rt);
-            self.remove_rt(key);
+/// TFM2 0.8.0 spawns native `Jungle` / `Serpen` / `Epic` entities at hardcoded vanilla coordinates
+/// even when `MapDef.camps` is customized (while `MapDef.camps` steers AI macro).
+/// Immediately relocate each freshly spawned/respawned (full-HP) neutral monster onto its exact
+/// King's Gorge rune or dragon medallion; `move_speed = 0` keeps them anchored there permanently!
+fn relocate_native_neutrals_to_kings_gorge(sim: &mut StableSim<'_>) {
+    let e_cnt = sim.entity_count();
+    let mut moves: Vec<(usize, u64, u64)> = Vec::new();
+    let mut blue_bee_idx = 0usize;
+    let mut red_bee_idx = 0usize;
+    const BEE_OFFSETS: [(i64, i64); 3] = [(-11_000, -7_000), (11_000, -7_000), (0, 9_000)];
+    let r2_placed = 6_000u64 * 6_000u64;
+    let r2_bee_placed = 24_000u64 * 24_000u64;
+
+    for i in 0..e_cnt {
+        let Some(e) = sim.entity_at(i) else { continue };
+        if !e.is_alive() {
+            continue;
         }
+        let kind = e.kind();
+        if !matches!(kind, Some(EntityKindV1::Jungle | EntityKindV1::Serpen | EntityKindV1::Epic)) {
+            continue;
+        }
+        // Only relocate freshly spawned/respawned full-HP monsters (never interfere with mid-fight knockback!)
+        let (hp, mhp) = e.hp();
+        if hp < mhp {
+            continue;
+        }
+        let (ex, ey) = e.pos();
+        let target: Option<(u64, u64)> = match kind {
+            Some(EntityKindV1::Serpen) => {
+                if dist_sq_pos(ex, ey, map_data::TYRANT_POS.0, map_data::TYRANT_POS.1) <= r2_placed {
+                    None
+                } else {
+                    Some(map_data::TYRANT_POS)
+                }
+            }
+            Some(EntityKindV1::Epic) => {
+                if dist_sq_pos(ex, ey, map_data::OVERLORD_POS.0, map_data::OVERLORD_POS.1) <= r2_placed {
+                    None
+                } else {
+                    Some(map_data::OVERLORD_POS)
+                }
+            }
+            Some(EntityKindV1::Jungle) => {
+                let nm = e.name().unwrap_or_default();
+                if nm.contains("rhino") {
+                    if dist_sq_pos(ex, ey, map_data::RED_BUFF_BLUE.0, map_data::RED_BUFF_BLUE.1) <= r2_placed
+                        || dist_sq_pos(ex, ey, map_data::RED_BUFF_RED.0, map_data::RED_BUFF_RED.1) <= r2_placed
+                    {
+                        None
+                    } else {
+                        // Vanilla Blue=(496k,752k) y>600k vs Red=(752k,496k) y<600k
+                        Some(if ey > 600_000 { map_data::RED_BUFF_BLUE } else { map_data::RED_BUFF_RED })
+                    }
+                } else if nm.contains("mushroom") {
+                    if dist_sq_pos(ex, ey, map_data::BLUE_BUFF_BLUE.0, map_data::BLUE_BUFF_BLUE.1) <= r2_placed
+                        || dist_sq_pos(ex, ey, map_data::BLUE_BUFF_RED.0, map_data::BLUE_BUFF_RED.1) <= r2_placed
+                    {
+                        None
+                    } else {
+                        // Vanilla Blue=(176k,592k) x<380k vs Red=(592k,176k) x>=380k
+                        Some(if ex < 380_000 { map_data::BLUE_BUFF_BLUE } else { map_data::BLUE_BUFF_RED })
+                    }
+                } else if nm.contains("stump") {
+                    if dist_sq_pos(ex, ey, map_data::LIZARD_BLUE.0, map_data::LIZARD_BLUE.1) <= r2_placed
+                        || dist_sq_pos(ex, ey, map_data::LIZARD_RED.0, map_data::LIZARD_RED.1) <= r2_placed
+                    {
+                        None
+                    } else {
+                        // Vanilla Blue=(256k,448k) x<350k vs Red=(448k,256k) x>=350k
+                        Some(if ex < 350_000 { map_data::LIZARD_BLUE } else { map_data::LIZARD_RED })
+                    }
+                } else if nm.contains("bee") {
+                    // TFM2's native 3-monster `bee_monster` camp maps 1:1 to Honor of Kings' 3-Boar (三猪) camp!
+                    if dist_sq_pos(ex, ey, map_data::BOAR_BLUE.0, map_data::BOAR_BLUE.1) <= r2_bee_placed
+                        || dist_sq_pos(ex, ey, map_data::BOAR_RED.0, map_data::BOAR_RED.1) <= r2_bee_placed
+                    {
+                        None
+                    } else if ey > 480_000 {
+                        let (ox, oy) = BEE_OFFSETS[blue_bee_idx % 3];
+                        blue_bee_idx += 1;
+                        Some(((map_data::BOAR_BLUE.0 as i64 + ox) as u64, (map_data::BOAR_BLUE.1 as i64 + oy) as u64))
+                    } else {
+                        let (ox, oy) = BEE_OFFSETS[red_bee_idx % 3];
+                        red_bee_idx += 1;
+                        Some(((map_data::BOAR_RED.0 as i64 + ox) as u64, (map_data::BOAR_RED.1 as i64 + oy) as u64))
+                    }
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if let Some((tx, ty)) = target {
+            moves.push((e.id(), tx, ty));
+        }
+    }
+    for (eid, tx, ty) in moves {
+        sim.entity_set_pos(eid, tx, ty);
     }
 }
 
@@ -657,24 +729,18 @@ fn run_unified_entity_scan(sim: &StableSim<'_>, rt: &mut MatchRuntime) {
     let blue_spots = [map_data::BLUE_BUFF_BLUE, map_data::BLUE_BUFF_RED];
 
     let wolf_ids = rt.wolf_id;
-    let boar_ids = rt.boar_id;
+    let bird_ids = rt.bird_id;
     let space_id = rt.space_spirit_id;
     let falcon_id = rt.red_falcon_id;
 
     let e_cnt = sim.entity_count();
-    if e_cnt > rt.max_entities {
-        rt.max_entities = e_cnt;
-    }
-
     rt.scan.reset();
-    let mut alive_cnt = 0usize;
 
     for i in 0..e_cnt {
         let Some(e) = sim.entity_at(i) else { continue };
         if !e.is_alive() {
             continue;
         }
-        alive_cnt += 1;
         let kind = e.kind();
         let team = e.team();
         let (ex, ey) = e.pos();
@@ -697,8 +763,8 @@ fn run_unified_entity_scan(sim: &StableSim<'_>, rt: &mut MatchRuntime) {
                 let eid = e.id();
                 if eid == wolf_ids[0]
                     || eid == wolf_ids[1]
-                    || eid == boar_ids[0]
-                    || eid == boar_ids[1]
+                    || eid == bird_ids[0]
+                    || eid == bird_ids[1]
                     || eid == space_id
                     || eid == falcon_id
                 {
@@ -743,9 +809,6 @@ fn run_unified_entity_scan(sim: &StableSim<'_>, rt: &mut MatchRuntime) {
         }
     }
 
-    if alive_cnt > rt.max_alive_entities {
-        rt.max_alive_entities = alive_cnt;
-    }
     rt.mid_hg_enemy_near = rt.scan.mid_hg_enemy_near;
 }
 
@@ -1237,15 +1300,15 @@ fn tick_tower_protection_and_crystal(
     for &(tid, team_u8, tx, ty) in &rt.scan.towers {
         let team = team_u8 as usize;
         if team == 0 {
-            if dist_sq_pos(tx, ty, 48_000, 528_000) < 60_000u64 * 60_000u64 { top_t2_alive[0] = true; }
-            if dist_sq_pos(tx, ty, 432_000, 912_000) < 60_000u64 * 60_000u64 { bot_t2_alive[0] = true; }
-            if dist_sq_pos(tx, ty, 48_000, 720_000) < 60_000u64 * 60_000u64 { top_hg_alive[0] = true; }
-            if dist_sq_pos(tx, ty, 240_000, 912_000) < 60_000u64 * 60_000u64 { bot_hg_alive[0] = true; }
+            if dist_sq_pos(tx, ty, 64_000, 480_000) < 75_000u64 * 75_000u64 { top_t2_alive[0] = true; }
+            if dist_sq_pos(tx, ty, 528_000, 912_000) < 75_000u64 * 75_000u64 { bot_t2_alive[0] = true; }
+            if dist_sq_pos(tx, ty, 48_000, 688_000) < 75_000u64 * 75_000u64 { top_hg_alive[0] = true; }
+            if dist_sq_pos(tx, ty, 272_000, 912_000) < 75_000u64 * 75_000u64 { bot_hg_alive[0] = true; }
         } else {
-            if dist_sq_pos(tx, ty, 528_000, 48_000) < 60_000u64 * 60_000u64 { top_t2_alive[1] = true; }
-            if dist_sq_pos(tx, ty, 912_000, 432_000) < 60_000u64 * 60_000u64 { bot_t2_alive[1] = true; }
-            if dist_sq_pos(tx, ty, 720_000, 48_000) < 60_000u64 * 60_000u64 { top_hg_alive[1] = true; }
-            if dist_sq_pos(tx, ty, 912_000, 240_000) < 60_000u64 * 60_000u64 { bot_hg_alive[1] = true; }
+            if dist_sq_pos(tx, ty, 432_000, 48_000) < 75_000u64 * 75_000u64 { top_t2_alive[1] = true; }
+            if dist_sq_pos(tx, ty, 896_000, 480_000) < 75_000u64 * 75_000u64 { bot_t2_alive[1] = true; }
+            if dist_sq_pos(tx, ty, 688_000, 48_000) < 75_000u64 * 75_000u64 { top_hg_alive[1] = true; }
+            if dist_sq_pos(tx, ty, 912_000, 272_000) < 75_000u64 * 75_000u64 { bot_hg_alive[1] = true; }
         }
 
         let has_enemy_minion = rt.scan.minions.iter().any(|&(mt, mx, my)| {
@@ -1256,10 +1319,10 @@ fn tick_tower_protection_and_crystal(
             reduce += 15;
         }
         if !has_enemy_minion {
-            reduce += 30;
+            reduce += 20;
         }
         if reduce > 0 && bd_len < backdoor_buffs.len() {
-            backdoor_buffs[bd_len] = (tid, reduce.min(40));
+            backdoor_buffs[bd_len] = (tid, reduce.min(25));
             bd_len += 1;
         }
     }
@@ -1312,13 +1375,13 @@ fn tick_tower_protection_and_crystal(
         sim.entity_remove_buff(nid, "kg_crystal_guard");
         if !has_minion {
             let mut b = make_timed_buff("kg_crystal_guard", 115);
-            b.damaged_reduce = 30;
+            b.damaged_reduce = 15;
             sim.add_buff(nid, &b);
         }
 
-        // Gentle Crystal out-of-combat regen after 10s (1% max HP per 1.6s)
-        if hp < mhp && tick.saturating_sub(rt.nexus_last_dmg_tick[team]) >= 600 {
-            let regen = (mhp / 100).max(15);
+        // Gentle Crystal out-of-combat regen after 15s (0.5% max HP per 1.6s)
+        if hp < mhp && tick.saturating_sub(rt.nexus_last_dmg_tick[team]) >= 900 {
+            let regen = (mhp / 200).max(10);
             let new_hp = (hp + regen).min(mhp);
             sim.entity_set_hp(nid, new_hp);
             rt.nexus_last_hp[team] = new_hp;
@@ -1384,17 +1447,17 @@ fn tick_extra_jungle_camps(sim: &mut StableSim<'_>, rt: &mut MatchRuntime, tick:
             }
         }
 
-        // Boar (魔种野猪 / 三猪) — aligned to vanilla TFM2 small camp stats
-        if rt.boar_id[team] != usize::MAX {
-            let alive = sim.get_entity(rt.boar_id[team]).is_some_and(|e| e.is_alive());
+        // Single Crimson Bird / 烈雉 (1 unit in outer Red Jungle clearing — aligned to vanilla small camp stats)
+        if rt.bird_id[team] != usize::MAX {
+            let alive = sim.get_entity(rt.bird_id[team]).is_some_and(|e| e.is_alive());
             if !alive {
-                rt.boar_id[team] = usize::MAX;
-                rt.boar_respawn[team] = tick + resp_cd;
-                let pos = if team == 0 { map_data::BOAR_BLUE } else { map_data::BOAR_RED };
+                rt.bird_id[team] = usize::MAX;
+                rt.bird_respawn[team] = tick + resp_cd;
+                let pos = if team == 0 { map_data::BIRD_BLUE } else { map_data::BIRD_RED };
                 reward_nearest_killer(sim, rt, pos, 55, 0);
             }
-        } else if tick >= rt.boar_respawn[team] {
-            let pos = if team == 0 { map_data::BOAR_BLUE } else { map_data::BOAR_RED };
+        } else if tick >= rt.bird_respawn[team] {
+            let pos = if team == 0 { map_data::BIRD_BLUE } else { map_data::BIRD_RED };
             let hostile_team = 1 - team;
             let anchor = find_team_anchor_entity(sim, hostile_team);
             let st = StatV1 {
@@ -1405,13 +1468,13 @@ fn tick_extra_jungle_camps(sim: &mut StableSim<'_>, rt: &mut MatchRuntime, tick:
                 ..Default::default()
             };
             let atk = UnitAttackV1 {
-                attack_ratio: 100, attack: 0, range: 26_000, cooltime: 36, duration: 24,
+                attack_ratio: 100, attack: 0, range: 28_000, cooltime: 36, duration: 24,
                 start_timing: 14, cancelable: false, attack_type: AttackTypeV1::BaseAttack.code(),
             };
             if let Some(eid) =
-                sim.spawn_unit("kg_boar", anchor, hostile_team, pos.0, pos.1, 60 * 60 * 30, &st, &atk)
+                sim.spawn_unit("kg_bird", anchor, hostile_team, pos.0, pos.1, 60 * 60 * 30, &st, &atk)
             {
-                rt.boar_id[team] = eid;
+                rt.bird_id[team] = eid;
             }
         }
     }
@@ -1527,37 +1590,18 @@ fn tick_primal_portal(
 }
 
 fn tick_red_falcon(sim: &mut StableSim<'_>, rt: &mut MatchRuntime, tick: usize) {
-    let spawn_tick = 600; // 10s
-    if !rt.red_falcon_spawned && tick >= spawn_tick {
-        rt.red_falcon_spawned = true;
-        let pos = map_data::RED_FALCON_POS;
-        let hostile_team = 0;
-        let anchor = find_team_anchor_entity(sim, hostile_team);
-        let st = StatV1 {
-            attack: 18,
-            hp: (420 * rt.cfg.tuning.jungle_hp_pct as usize) / 100,
-            defence: 8,
-            move_speed: 0,
-            ..Default::default()
-        };
-        let atk = UnitAttackV1 {
-            attack_ratio: 100, attack: 0, range: 28_000, cooltime: 40, duration: 24,
-            start_timing: 14, cancelable: false, attack_type: AttackTypeV1::BaseAttack.code(),
-        };
-        if let Some(eid) =
-            sim.spawn_unit("kg_red_falcon", anchor, hostile_team, pos.0, pos.1, 60 * 60 * 6, &st, &atk)
-        {
-            rt.red_falcon_id = eid;
-        }
-    } else if rt.red_falcon_id != usize::MAX {
+    let end_tick = rt.cfg.sec_to_ticks(240); // Despawns / stops respawning at 4:00 (2:00 FastHalf) just like real HoK!
+    if rt.red_falcon_id != usize::MAX {
         let Some(f) = sim.get_entity(rt.red_falcon_id) else {
             rt.red_falcon_id = usize::MAX;
-            reward_nearest_killer(sim, rt, map_data::RED_FALCON_POS, 30, 20);
+            rt.red_falcon_respawn = if tick < end_tick { tick + rt.cfg.sec_to_ticks(70) } else { usize::MAX };
+            reward_nearest_killer(sim, rt, map_data::RED_FALCON_POS, 35, 15);
             return;
         };
         if !f.is_alive() {
             rt.red_falcon_id = usize::MAX;
-            reward_nearest_killer(sim, rt, map_data::RED_FALCON_POS, 30, 20);
+            rt.red_falcon_respawn = if tick < end_tick { tick + rt.cfg.sec_to_ticks(70) } else { usize::MAX };
+            reward_nearest_killer(sim, rt, map_data::RED_FALCON_POS, 35, 15);
             return;
         }
         let (hp, mhp) = f.hp();
@@ -1575,6 +1619,27 @@ fn tick_red_falcon(sim: &mut StableSim<'_>, rt: &mut MatchRuntime, tick: usize) 
             if hit {
                 rt.red_falcon_last_kb = tick;
             }
+        }
+    } else if tick >= rt.red_falcon_respawn && tick < end_tick {
+        let pos = map_data::RED_FALCON_POS;
+        let hostile_team = if rt.red_falcon_spawns % 2 == 0 { 0 } else { 1 };
+        let anchor = find_team_anchor_entity(sim, hostile_team);
+        let st = StatV1 {
+            attack: 18,
+            hp: ((420 + (tick / 3600) * 50) * rt.cfg.tuning.jungle_hp_pct as usize) / 100,
+            defence: 8,
+            move_speed: 0,
+            ..Default::default()
+        };
+        let atk = UnitAttackV1 {
+            attack_ratio: 100, attack: 0, range: 28_000, cooltime: 40, duration: 24,
+            start_timing: 14, cancelable: false, attack_type: AttackTypeV1::BaseAttack.code(),
+        };
+        if let Some(eid) =
+            sim.spawn_unit("kg_red_falcon", anchor, hostile_team, pos.0, pos.1, 60 * 60 * 5, &st, &atk)
+        {
+            rt.red_falcon_id = eid;
+            rt.red_falcon_spawns += 1;
         }
     }
 }
@@ -1902,7 +1967,7 @@ fn sync_bus_state(rt: &MatchRuntime, tick: usize, publish_render: bool) {
         b.ai_obj.mid_hg_id = rt.mid_hg_id;
         b.ai_obj.mid_hg_alive = rt.mid_hg_alive;
         b.ai_obj.wolf_id = rt.wolf_id;
-        b.ai_obj.boar_id = rt.boar_id;
+        b.ai_obj.bird_id = rt.bird_id;
         b.ai_obj.space_spirit_id = rt.space_spirit_id;
         b.ai_obj.red_falcon_id = rt.red_falcon_id;
         b.ai_obj.smite_targets = rt.scan.smite_targets;
@@ -1963,35 +2028,41 @@ fn sync_bus_state(rt: &MatchRuntime, tick: usize, publish_render: bool) {
     }
 
     if let Ok(mut b) = bus().lock() {
-        b.render = RenderSnapshot {
-            active: true,
-            dragon_phase: phase,
-            tyrant_alive: rt.tyrant_alive,
-            tyrant_respawn_sec: (rt.tyrant_respawn.saturating_sub(tick) / 60) as u32,
-            overlord_alive: rt.overlord_alive,
-            overlord_respawn_sec: (rt.overlord_respawn.saturating_sub(tick) / 60) as u32,
-            storm_active: phase == DragonPhase::Storm,
-            tower_shield_active: tick < rt.cfg.sec_to_ticks(240),
-            buff_visuals: buff_vis,
-            heal_packs_ready: rt.heal_ready,
-            portal: PortalVisual {
-                unlocked: rt.portal_unlocked,
-                closed: rt.portal_closed,
-                x: map_data::PRIMAL_PORTAL_POS.0,
-                y: map_data::PRIMAL_PORTAL_POS.1,
-                channel_progress: channel_prog,
-            },
-            vision_spirits: vis_arr,
-            blue_buff_respawn: [
-                if rt.blue_camp_alive[0] { 0 } else { (rt.blue_camp_respawn[0].saturating_sub(tick) / 60) as u32 },
-                if rt.blue_camp_alive[1] { 0 } else { (rt.blue_camp_respawn[1].saturating_sub(tick) / 60) as u32 },
-            ],
-            red_buff_respawn: [
-                if rt.red_camp_alive[0] { 0 } else { (rt.red_camp_respawn[0].saturating_sub(tick) / 60) as u32 },
-                if rt.red_camp_alive[1] { 0 } else { (rt.red_camp_respawn[1].saturating_sub(tick) / 60) as u32 },
-            ],
-        };
-        mark_hud_data(true);
+        let len = b.timeline.len();
+        // Record every 12 ticks (5 Hz) up to 4000 snapshots (~13.3 min), then every 24 ticks (2.5 Hz)
+        // up to 6000 snapshots (~26+ min) — <1.2 MB max, 100% locked to playback clock!
+        let should_push = len < 6000 && (len < 4000 || tick % 24 == 0);
+        if should_push {
+            b.timeline.push(RenderSnapshot {
+                tick,
+                active: true,
+                dragon_phase: phase,
+                tyrant_alive: rt.tyrant_alive,
+                tyrant_respawn_sec: (rt.tyrant_respawn.saturating_sub(tick) / 60) as u32,
+                overlord_alive: rt.overlord_alive,
+                overlord_respawn_sec: (rt.overlord_respawn.saturating_sub(tick) / 60) as u32,
+                storm_active: phase == DragonPhase::Storm,
+                tower_shield_active: tick < rt.cfg.sec_to_ticks(240),
+                buff_visuals: buff_vis,
+                heal_packs_ready: rt.heal_ready,
+                portal: PortalVisual {
+                    unlocked: rt.portal_unlocked,
+                    closed: rt.portal_closed,
+                    x: map_data::PRIMAL_PORTAL_POS.0,
+                    y: map_data::PRIMAL_PORTAL_POS.1,
+                    channel_progress: channel_prog,
+                },
+                vision_spirits: vis_arr,
+                blue_buff_respawn: [
+                    if rt.blue_camp_alive[0] { 0 } else { (rt.blue_camp_respawn[0].saturating_sub(tick) / 60) as u32 },
+                    if rt.blue_camp_alive[1] { 0 } else { (rt.blue_camp_respawn[1].saturating_sub(tick) / 60) as u32 },
+                ],
+                red_buff_respawn: [
+                    if rt.red_camp_alive[0] { 0 } else { (rt.red_camp_respawn[0].saturating_sub(tick) / 60) as u32 },
+                    if rt.red_camp_alive[1] { 0 } else { (rt.red_camp_respawn[1].saturating_sub(tick) / 60) as u32 },
+                ],
+            });
+        }
     }
 }
 

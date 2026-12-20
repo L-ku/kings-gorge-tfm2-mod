@@ -211,12 +211,12 @@
     "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_wolf#anim",
     "type": "override"
   },
-  "asset/base/aseprite_resources/champions/kg_boar#sheet": {
-    "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_boar#sheet",
+  "asset/base/aseprite_resources/champions/kg_bird#sheet": {
+    "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_bird#sheet",
     "type": "override"
   },
-  "asset/base/aseprite_resources/champions/kg_boar#anim": {
-    "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_boar#anim",
+  "asset/base/aseprite_resources/champions/kg_bird#anim": {
+    "remapping": "asset/kings_gorge/aseprite_resources/champions/kg_bird#anim",
     "type": "override"
   },
   "asset/base/aseprite_resources/champions/kg_space_spirit#sheet": {

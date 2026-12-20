@@ -7,12 +7,11 @@
 //!   starbursts, Execute X-slashes, Heal emerald lotuses, Mid Highground Tower energy comets!
 
 use std::f32::consts::TAU;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use mod_api_stable::{ClientSceneKindV1, SceneKindV1, StableClient, TextAlignXV1, TextAlignYV1};
 
 use crate::audio::{play_event_audio, play_sfx_only};
-use crate::config::{config_path, load_global_config};
+use crate::config::load_global_config;
 
 /// True ONLY while the player is actually viewing a live match battlefield (never on career Main/Office/Lineup/BanPick/Result!).
 #[inline]
@@ -32,9 +31,17 @@ fn is_match_scene(ctx: &StableClient<'_>) -> bool {
     }
 }
 use crate::map_data;
-use crate::state::{bus, hud_has_data, mark_hud_data, BannerEvent, DragonPhase, RenderSnapshot, VfxEvent, VfxKind};
+use crate::state::{
+    bus, clear_visible_bus, BannerEvent, DragonPhase, RenderSnapshot, VfxEvent, VfxKind,
+};
 
-static WROTE_HUD_DIAG: AtomicBool = AtomicBool::new(false);
+/// Parse displayed match clock `"MM:SS"` (from `ingame.header.game_time.value`) into total seconds.
+pub fn parse_clock_mm_ss(text: &str) -> Option<u32> {
+    let (m, s) = text.trim().split_once(':')?;
+    let mm: u32 = m.trim().parse().ok()?;
+    let ss: u32 = s.trim().parse().ok()?;
+    (ss < 60).then_some(mm.saturating_mul(60).saturating_add(ss))
+}
 
 #[derive(Clone, Copy)]
 struct ActiveVfx {
@@ -49,6 +56,15 @@ pub struct HudState {
     active_banner: Option<(BannerEvent, f32)>,
     active_vfx: Vec<ActiveVfx>,
     anim_time: f32,
+    was_in_match: bool,
+    seen_gen: u64,
+    clock_path: Option<String>,
+    last_clock_sec: Option<u32>,
+    sec_elapsed: f32,
+    est_speed_tps: f32,
+    play_tick: f32,
+    has_cursor: bool,
+    last_event_tick: usize,
 }
 
 fn vfx_duration(kind: VfxKind) -> f32 {
@@ -132,6 +148,35 @@ fn draw_lightning(
 }
 
 impl HudState {
+    fn read_playback_sec(&mut self, ctx: &StableClient<'_>) -> Option<u32> {
+        if let Some(ref p) = self.clock_path {
+            if let Some(t) = ctx.ui_text(p) {
+                if let Some(sec) = parse_clock_mm_ss(&t) {
+                    return Some(sec);
+                }
+            }
+        }
+        const DIRECT: &str = "ingame.header.game_time.value";
+        if let Some(t) = ctx.ui_text(DIRECT) {
+            if let Some(sec) = parse_clock_mm_ss(&t) {
+                self.clock_path = Some(DIRECT.to_string());
+                return Some(sec);
+            }
+        }
+        for root in ctx.ui_child_names("") {
+            for suffix in ["header.game_time.value", "ingame.header.game_time.value"] {
+                let cand = format!("{root}.{suffix}");
+                if let Some(t) = ctx.ui_text(&cand) {
+                    if let Some(sec) = parse_clock_mm_ss(&t) {
+                        self.clock_path = Some(cand);
+                        return Some(sec);
+                    }
+                }
+            }
+        }
+        None
+    }
+
     pub fn update(&mut self, ctx: &mut StableClient<'_>, dt_micros: u64) {
         let dt = (dt_micros as f32 / 1_000_000.0).clamp(0.0, 0.1);
         self.anim_time += dt;
@@ -140,40 +185,150 @@ impl HudState {
             self.cached.active = false;
             self.active_banner = None;
             self.active_vfx.clear();
-            // Actively drain & discard any stale events ONLY if the visible HUD bus actually received data!
-            if hud_has_data() {
-                if let Ok(mut b) = bus().lock() {
-                    b.banners.clear();
-                    b.pending_sfx.clear();
-                    b.pending_vfx.clear();
-                    b.render.active = false;
-                }
-                mark_hud_data(false);
+            self.clock_path = None;
+            self.last_clock_sec = None;
+            self.has_cursor = false;
+            // Clear timeline ONLY when exiting a match back to Result/Office (never while a newly
+            // started match is transitioning from Strategy -> InGame and pre-simulating!).
+            if self.was_in_match {
+                self.was_in_match = false;
+                clear_visible_bus();
             }
             return;
         }
+        self.was_in_match = true;
+
+        // Track exact displayed match playback tick from `ingame.header.game_time.value` (MM:SS)
+        let mut rewound = false;
+        let clock_sec = self.read_playback_sec(ctx);
+        if let Some(sec) = clock_sec {
+            match self.last_clock_sec {
+                None => {
+                    self.last_clock_sec = Some(sec);
+                    self.sec_elapsed = 0.0;
+                    self.est_speed_tps = 60.0;
+                    self.play_tick = (sec as f32) * 60.0;
+                }
+                Some(prev) if sec != prev => {
+                    if sec > prev {
+                        let dsec = (sec - prev) as f32;
+                        if dsec <= 5.0 && self.sec_elapsed > 0.05 {
+                            self.est_speed_tps = (dsec * 60.0 / self.sec_elapsed).clamp(15.0, 240.0);
+                        }
+                    } else {
+                        rewound = true;
+                        self.active_vfx.clear();
+                        self.active_banner = None;
+                    }
+                    self.last_clock_sec = Some(sec);
+                    self.sec_elapsed = 0.0;
+                    self.play_tick = (sec as f32) * 60.0;
+                }
+                Some(prev) => {
+                    self.sec_elapsed += dt;
+                    if self.sec_elapsed < 2.2 {
+                        let max_t = ((prev + 1) as f32) * 60.0 - 1.0;
+                        self.play_tick = (self.play_tick + dt * self.est_speed_tps).min(max_t);
+                    }
+                }
+            }
+        }
 
         let cfg = load_global_config();
-        let mut next_banner = None;
+        let mut next_banner: Option<BannerEvent> = None;
         let mut queued_sfx: Vec<&'static str> = Vec::new();
-        if let Ok(mut b) = bus().lock() {
-            if b.render.active {
-                self.cached = b.render.clone();
+        let mut new_vfx: Vec<VfxEvent> = Vec::new();
+
+        if let Ok(b) = bus().lock() {
+            if b.sim_gen != self.seen_gen {
+                self.seen_gen = b.sim_gen;
+                self.has_cursor = false;
+                self.last_event_tick = 0;
+                self.active_vfx.clear();
+                self.active_banner = None;
+                self.cached = RenderSnapshot::default();
             }
-            if self.active_banner.is_none() {
-                next_banner = b.banners.pop_front();
-            }
-            while let Some(k) = b.pending_sfx.pop_front() {
-                queued_sfx.push(k);
-            }
-            while let Some(ev) = b.pending_vfx.pop_front() {
-                if self.active_vfx.len() < 64 {
-                    self.active_vfx.push(ActiveVfx {
-                        ev,
-                        age: 0.0,
-                        duration: vfx_duration(ev.kind),
-                    });
+
+            if !b.timeline.is_empty() {
+                let target_tick = if clock_sec.is_some() {
+                    self.play_tick.max(0.0) as usize
+                } else {
+                    b.timeline.last().map_or(0, |s| s.tick)
+                };
+
+                // Binary search latest recorded snapshot <= target_tick
+                let pos = b.timeline.partition_point(|s| s.tick <= target_tick);
+                let snap = &b.timeline[pos.saturating_sub(1)];
+                let mut adj = snap.clone();
+                let dt_sec = (target_tick.saturating_sub(snap.tick) / 60) as u32;
+                if !adj.tyrant_alive {
+                    adj.tyrant_respawn_sec = adj.tyrant_respawn_sec.saturating_sub(dt_sec);
                 }
+                if !adj.overlord_alive {
+                    adj.overlord_respawn_sec = adj.overlord_respawn_sec.saturating_sub(dt_sec);
+                }
+                for side in 0..2 {
+                    if adj.blue_buff_respawn[side] > 0 {
+                        adj.blue_buff_respawn[side] = adj.blue_buff_respawn[side].saturating_sub(dt_sec);
+                    }
+                    if adj.red_buff_respawn[side] > 0 {
+                        adj.red_buff_respawn[side] = adj.red_buff_respawn[side].saturating_sub(dt_sec);
+                    }
+                }
+                self.cached = adj;
+
+                // Synchronize banners, SFX, and combat VFX to exact playback cursor!
+                if rewound {
+                    self.last_event_tick = target_tick;
+                    self.has_cursor = true;
+                } else if !self.has_cursor {
+                    self.has_cursor = true;
+                    let lo = target_tick.saturating_sub(180);
+                    for (t, ev) in &b.timed_banners {
+                        if *t >= lo && *t <= target_tick {
+                            next_banner = Some(ev.clone());
+                        }
+                    }
+                    self.last_event_tick = target_tick;
+                } else if target_tick > self.last_event_tick {
+                    let prev = self.last_event_tick;
+                    let jump = target_tick - prev;
+                    self.last_event_tick = target_tick;
+                    if jump <= 600 {
+                        let vfx_lo = prev.max(target_tick.saturating_sub(120));
+                        let b_start = b.timed_banners.partition_point(|(t, _)| *t <= prev);
+                        for (t, ev) in &b.timed_banners[b_start..] {
+                            if *t > target_tick { break; }
+                            if self.active_banner.is_none() && next_banner.is_none() {
+                                next_banner = Some(ev.clone());
+                            }
+                        }
+                        let s_start = b.timed_sfx.partition_point(|(t, _)| *t <= vfx_lo);
+                        for (t, k) in &b.timed_sfx[s_start..] {
+                            if *t > target_tick { break; }
+                            if queued_sfx.len() < 4 {
+                                queued_sfx.push(*k);
+                            }
+                        }
+                        let v_start = b.timed_vfx.partition_point(|(t, _)| *t <= vfx_lo);
+                        for (t, ev) in &b.timed_vfx[v_start..] {
+                            if *t > target_tick { break; }
+                            if new_vfx.len() < 24 {
+                                new_vfx.push(*ev);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for ev in new_vfx {
+            if self.active_vfx.len() < 64 {
+                self.active_vfx.push(ActiveVfx {
+                    ev,
+                    age: 0.0,
+                    duration: vfx_duration(ev.kind),
+                });
             }
         }
 
@@ -213,19 +368,6 @@ impl HudState {
 
         // ==================== A. WORLD-SPACE AURAS & COMBAT VFX ON "Game" ====================
         if let Some((mw, mh)) = ctx.draw_map_size("Game") {
-            if !WROTE_HUD_DIAG.swap(true, Ordering::Relaxed) {
-                let diag = format!(
-                    "scene={:?}, client_scene={:?}, Game map_size=({mw:.1}, {mh:.1}), active_buffs={}\n",
-                    ctx.scene_kind(),
-                    ctx.client_scene_kind(),
-                    self.cached.buff_visuals.len()
-                );
-                let p = config_path().with_file_name("hud_diag.txt");
-                if let Some(dir) = p.parent() {
-                    let _ = std::fs::create_dir_all(dir);
-                }
-                let _ = std::fs::write(p, diag);
-            }
             let ox = (mw - 960.0) * 0.5;
             let oy = (mh - 960.0) * 0.5;
             let to_g = |wx: u64, wy: u64| -> (f32, f32) {
@@ -428,13 +570,17 @@ impl HudState {
         }
 
         // ==================== B. SCREEN-SPACE DRAGON TIMER BAR & BANNER ON "UI" ====================
+        let ui_map = if ctx.draw_map_size("UI").is_some() { "UI" } else { "Default" };
         let font = "asset/base/font/set/bold";
-        let (uw, _uh) = ctx.draw_map_size("UI").unwrap_or((1920.0, 1080.0));
-        let bw = 476.0;
-        let bx = (uw - bw) * 0.5;
-        let by = 56.0;
-        let bh = 26.0;
-        ctx.draw_rect("UI", bx, by, bw, bh, 50, 6.0, 0x141824CC);
+        let (uw, _uh) = ctx.draw_map_size(ui_map).unwrap_or((1920.0, 1080.0));
+        // Position neatly inside the left map viewport (x=18..973), clear of the playback toolbar
+        // (x=18..304) and right scoreboard (x>=994), at top-layer z=2600 so UI widgets never occlude it.
+        let bw = 468.0;
+        let bh = 28.0;
+        let bx = (uw * 0.506 - bw - 12.0).max(uw * 0.172);
+        let by = 68.0;
+        ctx.draw_rect(ui_map, bx - 1.0, by - 1.0, bw + 2.0, bh + 2.0, 2599, 7.0, 0xD4AF3766);
+        ctx.draw_rect(ui_map, bx, by, bw, bh, 2600, 6.0, 0x101422DC);
 
         let tyrant_name = match self.cached.dragon_phase {
             DragonPhase::Shadow | DragonPhase::Storm => "暗影暴君",
@@ -465,9 +611,9 @@ impl HudState {
             "王者峡谷"
         };
 
-        ctx.draw_text("UI", &t_str, font, (bx + 10.0, by, 156.0, bh), 51, 13.0, 0xF0C458FF, TextAlignXV1::Left, TextAlignYV1::Center);
-        ctx.draw_text("UI", &o_str, font, (bx + 174.0, by, 170.0, bh), 51, 13.0, 0xC688FFFF, TextAlignXV1::Center, TextAlignYV1::Center);
-        ctx.draw_text("UI", status_tag, font, (bx + 352.0, by, 114.0, bh), 51, 13.0, 0x62E2F0FF, TextAlignXV1::Right, TextAlignYV1::Center);
+        ctx.draw_text(ui_map, &t_str, font, (bx + 12.0, by, 154.0, bh), 2601, 13.0, 0xF0C458FF, TextAlignXV1::Left, TextAlignYV1::Center);
+        ctx.draw_text(ui_map, &o_str, font, (bx + 170.0, by, 170.0, bh), 2601, 13.0, 0xC688FFFF, TextAlignXV1::Center, TextAlignYV1::Center);
+        ctx.draw_text(ui_map, status_tag, font, (bx + 344.0, by, 112.0, bh), 2601, 13.0, 0x62E2F0FF, TextAlignXV1::Right, TextAlignYV1::Center);
 
         if let Some((ev, rem)) = &self.active_banner {
             let alpha = if *rem < 0.5 {
@@ -477,20 +623,22 @@ impl HudState {
             } else {
                 1.0
             };
-            let a_u32 = (alpha * 235.0) as u32;
-            let bg = (0x141824 << 8) | a_u32;
+            let a_u32 = (alpha * 238.0) as u32;
+            let shadow = (0x04060C << 8) | ((alpha * 140.0) as u32);
+            let bg = (0x121624 << 8) | a_u32;
             let acc = (ev.accent_rgba & 0xFFFFFF00) | ((alpha * 255.0) as u32);
             let sub_c = 0xD2D8E600 | ((alpha * 240.0) as u32);
 
-            let w = 520.0;
-            let x = (uw - w) * 0.5;
-            let y = 92.0;
-            let h = 58.0;
-            ctx.draw_rect("UI", x, y, w, h, 80, 10.0, bg);
-            ctx.draw_rect("UI", x, y, 5.0, h, 81, 2.0, acc);
-            ctx.draw_rect("UI", x + w - 5.0, y, 5.0, h, 81, 2.0, acc);
-            ctx.draw_text("UI", &ev.title, font, (x + 14.0, y + 6.0, w - 28.0, 26.0), 82, 20.0, acc, TextAlignXV1::Center, TextAlignYV1::Center);
-            ctx.draw_text("UI", &ev.subtitle, font, (x + 14.0, y + 32.0, w - 28.0, 22.0), 82, 14.0, sub_c, TextAlignXV1::Center, TextAlignYV1::Center);
+            let w = 460.0;
+            let x = (uw * 0.258 - w * 0.5).max(24.0);
+            let y = 108.0;
+            let h = 56.0;
+            ctx.draw_rect(ui_map, x - 3.0, y + 3.0, w + 6.0, h + 3.0, 2609, 11.0, shadow);
+            ctx.draw_rect(ui_map, x, y, w, h, 2610, 10.0, bg);
+            ctx.draw_rect(ui_map, x, y, 5.0, h, 2611, 2.0, acc);
+            ctx.draw_rect(ui_map, x + w - 5.0, y, 5.0, h, 2611, 2.0, acc);
+            ctx.draw_text(ui_map, &ev.title, font, (x + 14.0, y + 6.0, w - 28.0, 25.0), 2612, 19.0, acc, TextAlignXV1::Center, TextAlignYV1::Center);
+            ctx.draw_text(ui_map, &ev.subtitle, font, (x + 14.0, y + 31.0, w - 28.0, 21.0), 2612, 13.5, sub_c, TextAlignXV1::Center, TextAlignYV1::Center);
         }
     }
 }

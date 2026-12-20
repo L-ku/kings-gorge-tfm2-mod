@@ -1837,16 +1837,16 @@ def main():
     )
     generated.append(("ingame/stump", save_sheet_and_fanim(roots, "aseprite_resources/ingame/stump", stump_sh, stump_an)))
 
-    # Firebird (bee): vivid 50x52 flame-pheasant (2.2x bigger!) -> 62x58 flame-feather burst!
+    # Three Boars / 三猪 (bee — TFM2's native 3-unit camp!): 3 crisp 44x38 boars -> 54x42 tusk gore!
     bee_sh, bee_an = build_jungle_camp(
-        "bird", "winged", "flame_feather",
+        "boar", "quadruped", "tusk_gore",
         {
-            "idle": [(50, 52, 0.04)] * 12,
-            "run": [(52, 52, 0.04)] * 12,
-            "attack": [(52, 52, 0.08), (54, 54, 0.08), (64, 58, 0.08), (60, 56, 0.08), (54, 52, 0.08)],
-            "dead": [(50, 54, 0.15)] * 4,
+            "idle": [(44, 38, 0.08)] * 12,
+            "run": [(46, 38, 0.06)] * 12,
+            "attack": [(46, 38, 0.08), (48, 40, 0.08), (54, 42, 0.08), (50, 40, 0.08), (46, 38, 0.08)],
+            "dead": [(44, 38, 0.15)] * 4,
         },
-        body_box=(46, 46),
+        body_box=(40, 34),
     )
     generated.append(("ingame/bee", save_sheet_and_fanim(roots, "aseprite_resources/ingame/bee", bee_sh, bee_an)))
 
@@ -1883,7 +1883,7 @@ def main():
         ("kg_mid_tower_blue",      "tower_blue",                 (31, 63), "biped",     "sword_slash",   True,  True,  False),
         ("kg_mid_tower_red",       "tower_red",                  (31, 63), "biped",     "sword_slash",   True,  False, False),
         ("kg_wolf",                "wolf",                       (58, 52), "quadruped", "violet_claw",   False, True,  False),
-        ("kg_boar",                "boar",                       (56, 48), "quadruped", "tusk_gore",     False, True,  False),
+        ("kg_bird",                "bird",                       (56, 54), "winged",    "flame_feather", False, False, False),
         ("kg_space_spirit",        "space_spirit",               (38, 50), "spirit",    "aqua_wave",     False, True,  True),
         ("kg_red_falcon",          "red_falcon",                 (60, 54), "winged",    "flame_feather", False, False, True),
         ("kg_ballista_blue",       "minion_ballista_blue",       (40, 38), "siege",     "cannon_blast",  False, True,  False),

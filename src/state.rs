@@ -9,8 +9,8 @@
 //!   `ClientSpectate` / `ClientReplay`), so background day-advance simulations acquire ZERO global locks.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use mod_api_stable::{SimOriginV1, StableSim};
@@ -93,6 +93,7 @@ pub struct VfxEvent {
 
 #[derive(Clone, Debug)]
 pub struct RenderSnapshot {
+    pub tick: usize,
     pub active: bool,
     pub dragon_phase: DragonPhase,
     pub tyrant_alive: bool,
@@ -112,6 +113,7 @@ pub struct RenderSnapshot {
 impl Default for RenderSnapshot {
     fn default() -> Self {
         Self {
+            tick: 0,
             active: false,
             dragon_phase: DragonPhase::Early,
             tyrant_alive: false,
@@ -161,7 +163,7 @@ pub struct AiObjectives {
     pub mid_hg_id: [usize; 2],       // [blue_mid_hg, red_mid_hg], usize::MAX if dead/native
     pub mid_hg_alive: [bool; 2],
     pub wolf_id: [usize; 2],         // [blue_wolf, red_wolf]
-    pub boar_id: [usize; 2],         // [blue_boar, red_boar]
+    pub bird_id: [usize; 2],         // [blue_bird, red_bird] (single Crimson Bird / 烈雉!)
     pub space_spirit_id: usize,
     pub red_falcon_id: usize,
     /// Pre-cached live monster entity IDs (Jungle / Serpen / Epic / custom monsters) so Smite is O(1)
@@ -188,7 +190,7 @@ impl Default for AiObjectives {
             mid_hg_id: [usize::MAX; 2],
             mid_hg_alive: [false; 2],
             wolf_id: [usize::MAX; 2],
-            boar_id: [usize::MAX; 2],
+            bird_id: [usize::MAX; 2],
             space_spirit_id: usize::MAX,
             red_falcon_id: usize::MAX,
             smite_targets: [usize::MAX; 12],
@@ -345,194 +347,105 @@ pub fn queue_spell_cast_in(slot: &SimSlot, req: SpellCastRequest) {
     }
 }
 
-// ==================== ULTRA-LIGHTWEIGHT NANOSECOND SELF-PROFILER ====================
-
-pub struct PerfCounters {
-    pub customize_ns: AtomicU64,
-    pub customize_calls: AtomicU64,
-    pub start_ns: AtomicU64,
-    pub start_calls: AtomicU64,
-    pub tick_ns: AtomicU64,
-    pub tick_active_calls: AtomicU64,
-    pub tick_total_calls: AtomicU64,
-    pub ai_ns: AtomicU64,
-    pub ai_active_calls: AtomicU64,
-    pub ai_total_calls: AtomicU64,
-    pub matches_done: AtomicU64,
-    pub sum_end_ticks: AtomicU64,
-    pub min_end_tick: AtomicU64,
-    pub max_end_tick: AtomicU64,
-    pub sum_wall_ms: AtomicU64,
-    pub max_entity_slots: AtomicU64,
-    pub max_alive_entities: AtomicU64,
-    pub last_flush_ms: AtomicU64,
-}
-
-static PERF: OnceLock<PerfCounters> = OnceLock::new();
-static PERF_EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
-
-#[inline]
-pub fn perf() -> &'static PerfCounters {
-    PERF.get_or_init(|| PerfCounters {
-        customize_ns: AtomicU64::new(0),
-        customize_calls: AtomicU64::new(0),
-        start_ns: AtomicU64::new(0),
-        start_calls: AtomicU64::new(0),
-        tick_ns: AtomicU64::new(0),
-        tick_active_calls: AtomicU64::new(0),
-        tick_total_calls: AtomicU64::new(0),
-        ai_ns: AtomicU64::new(0),
-        ai_active_calls: AtomicU64::new(0),
-        ai_total_calls: AtomicU64::new(0),
-        matches_done: AtomicU64::new(0),
-        sum_end_ticks: AtomicU64::new(0),
-        min_end_tick: AtomicU64::new(u64::MAX),
-        max_end_tick: AtomicU64::new(0),
-        sum_wall_ms: AtomicU64::new(0),
-        max_entity_slots: AtomicU64::new(0),
-        max_alive_entities: AtomicU64::new(0),
-        last_flush_ms: AtomicU64::new(0),
-    })
-}
-
-pub fn record_completed_match(
-    end_tick: usize,
-    wall_ms: u64,
-    max_slots: usize,
-    max_alive: usize,
-    peak_concurrent: usize,
-) {
-    if end_tick < 600 {
-        return;
-    }
-    let p = perf();
-    let n = p.matches_done.fetch_add(1, Ordering::Relaxed) + 1;
-    p.sum_end_ticks.fetch_add(end_tick as u64, Ordering::Relaxed);
-    p.min_end_tick.fetch_min(end_tick as u64, Ordering::Relaxed);
-    p.max_end_tick.fetch_max(end_tick as u64, Ordering::Relaxed);
-    p.sum_wall_ms.fetch_add(wall_ms, Ordering::Relaxed);
-    p.max_entity_slots.fetch_max(max_slots as u64, Ordering::Relaxed);
-    p.max_alive_entities.fetch_max(max_alive as u64, Ordering::Relaxed);
-
-    // Flush summary at most once every 1500ms (or on very first completed match)
-    let now_ms = PERF_EPOCH.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64;
-    let prev = p.last_flush_ms.load(Ordering::Relaxed);
-    if n > 1 && now_ms.saturating_sub(prev) < 1500 {
-        return;
-    }
-    if p.last_flush_ms.compare_exchange(prev, now_ms, Ordering::Relaxed, Ordering::Relaxed).is_err() {
-        return;
-    }
-
-    let avg_tick = p.sum_end_ticks.load(Ordering::Relaxed) / n;
-    let avg_wall = p.sum_wall_ms.load(Ordering::Relaxed) / n;
-    let c_ms = p.customize_ns.load(Ordering::Relaxed) as f64 / 1_000_000.0;
-    let s_ms = p.start_ns.load(Ordering::Relaxed) as f64 / 1_000_000.0;
-    let t_ms = p.tick_ns.load(Ordering::Relaxed) as f64 / 1_000_000.0;
-    let a_ms = p.ai_ns.load(Ordering::Relaxed) as f64 / 1_000_000.0;
-    let total_kg = c_ms + s_ms + t_ms + a_ms;
-
-    let report = format!(
-        "matches_done={} peak_concurrent={} max_entity_slots={} max_alive_entities={}\n\
-         avg_end_tick={} ({:.1}s) min_end_tick={} max_end_tick={} avg_match_wall_ms={}\n\
-         kings_gorge_self_cpu_ms (cumulative across all threads):\n\
-           map_customize = {:.2} ms ({} calls)\n\
-           match_start   = {:.2} ms ({} calls)\n\
-           match_tick    = {:.2} ms ({} active / {} total)\n\
-           player_ai     = {:.2} ms ({} active / {} total)\n\
-           TOTAL_KG_CPU  = {:.2} ms (avg {:.2} ms/match)\n",
-        n,
-        peak_concurrent,
-        p.max_entity_slots.load(Ordering::Relaxed),
-        p.max_alive_entities.load(Ordering::Relaxed),
-        avg_tick,
-        avg_tick as f64 / 60.0,
-        p.min_end_tick.load(Ordering::Relaxed),
-        p.max_end_tick.load(Ordering::Relaxed),
-        avg_wall,
-        c_ms,
-        p.customize_calls.load(Ordering::Relaxed),
-        s_ms,
-        p.start_calls.load(Ordering::Relaxed),
-        t_ms,
-        p.tick_active_calls.load(Ordering::Relaxed),
-        p.tick_total_calls.load(Ordering::Relaxed),
-        a_ms,
-        p.ai_active_calls.load(Ordering::Relaxed),
-        p.ai_total_calls.load(Ordering::Relaxed),
-        total_kg,
-        total_kg / n as f64,
-    );
-    let path = crate::config::config_path().with_file_name("perf_diag.txt");
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let _ = std::fs::write(path, report);
-}
-
-// ==================== VISIBLE CLIENT HUD / AUDIO / VFX BUS (NEVER TOUCHED BY BACKGROUND SIMS!) ====================
+// ==================== VISIBLE CLIENT HUD / AUDIO / VFX TIMELINE BUS ====================
+// TFM2 pre-simulates `ClientMatchView` matches ahead of playback so players can change speed
+// (0.5x..3x), pause, or rewind. Recording timestamped snapshots & events lets `hud.rs` render
+// Dragon timers, Buff foot rings, Primal Portal progress, banners, SFX, and VFX in 100% sync
+// with the exact displayed match clock!
 
 pub struct SharedBus {
-    pub render: RenderSnapshot,
-    pub banners: VecDeque<BannerEvent>,
-    pub pending_sfx: VecDeque<&'static str>,
-    pub pending_vfx: VecDeque<VfxEvent>,
+    pub sim_gen: u64,
+    pub active_key: Option<SimKey>,
+    pub timeline: Vec<RenderSnapshot>,
+    pub timed_banners: Vec<(usize, BannerEvent)>,
+    pub timed_sfx: Vec<(usize, &'static str)>,
+    pub timed_vfx: Vec<(usize, VfxEvent)>,
 }
 
 impl Default for SharedBus {
     fn default() -> Self {
         Self {
-            render: RenderSnapshot::default(),
-            banners: VecDeque::with_capacity(16),
-            pending_sfx: VecDeque::with_capacity(8),
-            pending_vfx: VecDeque::with_capacity(48),
+            sim_gen: 0,
+            active_key: None,
+            timeline: Vec::with_capacity(512),
+            timed_banners: Vec::with_capacity(32),
+            timed_sfx: Vec::with_capacity(128),
+            timed_vfx: Vec::with_capacity(256),
         }
     }
 }
 
 static BUS: OnceLock<Mutex<SharedBus>> = OnceLock::new();
-static HUD_HAS_DATA: AtomicBool = AtomicBool::new(false);
+static VISIBLE_RECORD_TICK: AtomicUsize = AtomicUsize::new(0);
+static ACTIVE_VISIBLE_KEY: OnceLock<RwLock<Option<SimKey>>> = OnceLock::new();
+
+fn active_key_lock() -> &'static RwLock<Option<SimKey>> {
+    ACTIVE_VISIBLE_KEY.get_or_init(|| RwLock::new(None))
+}
 
 pub fn bus() -> &'static Mutex<SharedBus> {
     BUS.get_or_init(|| Mutex::new(SharedBus::default()))
 }
 
-#[inline]
-pub fn hud_has_data() -> bool {
-    HUD_HAS_DATA.load(Ordering::Relaxed)
+/// Start a fresh visible playback timeline for `key` (prevents stale Title demo or previous
+/// match data from ever leaking into a newly started match).
+pub fn reset_visible_bus(key: SimKey) {
+    VISIBLE_RECORD_TICK.store(0, Ordering::Relaxed);
+    if let Ok(mut ak) = active_key_lock().write() {
+        *ak = Some(key);
+    }
+    if let Ok(mut b) = bus().lock() {
+        b.sim_gen = b.sim_gen.wrapping_add(1);
+        b.active_key = Some(key);
+        b.timeline.clear();
+        b.timed_banners.clear();
+        b.timed_sfx.clear();
+        b.timed_vfx.clear();
+    }
 }
 
 #[inline]
-pub fn mark_hud_data(active: bool) {
-    HUD_HAS_DATA.store(active, Ordering::Relaxed);
+pub fn is_active_visible_sim(key: SimKey) -> bool {
+    active_key_lock().read().ok().is_some_and(|ak| *ak == Some(key))
+}
+
+#[inline]
+pub fn set_visible_record_tick(tick: usize) {
+    VISIBLE_RECORD_TICK.store(tick, Ordering::Relaxed);
+}
+
+pub fn clear_visible_bus() {
+    if let Ok(mut b) = bus().lock() {
+        b.timeline.clear();
+        b.timed_banners.clear();
+        b.timed_sfx.clear();
+        b.timed_vfx.clear();
+    }
 }
 
 pub fn push_banner(ev: BannerEvent) {
+    let tick = VISIBLE_RECORD_TICK.load(Ordering::Relaxed);
     if let Ok(mut b) = bus().lock() {
-        if b.banners.len() >= 12 {
-            b.banners.pop_front();
+        if b.timed_banners.len() < 128 {
+            b.timed_banners.push((tick, ev));
         }
-        b.banners.push_back(ev);
-        HUD_HAS_DATA.store(true, Ordering::Relaxed);
     }
 }
 
 pub fn push_sfx(key: &'static str) {
+    let tick = VISIBLE_RECORD_TICK.load(Ordering::Relaxed);
     if let Ok(mut b) = bus().lock() {
-        if b.pending_sfx.len() >= 8 {
-            b.pending_sfx.pop_front();
+        if b.timed_sfx.len() < 512 {
+            b.timed_sfx.push((tick, key));
         }
-        b.pending_sfx.push_back(key);
-        HUD_HAS_DATA.store(true, Ordering::Relaxed);
     }
 }
 
 pub fn push_vfx(ev: VfxEvent) {
+    let tick = VISIBLE_RECORD_TICK.load(Ordering::Relaxed);
     if let Ok(mut b) = bus().lock() {
-        if b.pending_vfx.len() >= 48 {
-            b.pending_vfx.pop_front();
+        if b.timed_vfx.len() < 2048 {
+            b.timed_vfx.push((tick, ev));
         }
-        b.pending_vfx.push_back(ev);
-        HUD_HAS_DATA.store(true, Ordering::Relaxed);
     }
 }

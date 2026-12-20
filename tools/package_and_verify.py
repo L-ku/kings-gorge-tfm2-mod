@@ -143,7 +143,7 @@ def build_i18n_files() -> dict[str, dict]:
                 "rhino": {"name": "猩红石像 (红Buff)"},
                 "mushroom": {"name": "蔚蓝石像 (蓝Buff)"},
                 "stump": {"name": "魔种蜥蜴"},
-                "bee": {"name": "魔种烈雉"},
+                "bee": {"name": "魔种野猪 (三猪)"},
                 "serpen": {
                     "name": "暴君 / 暗影暴君",
                     "buff_desc": "击杀暴君后全队获得君临闪电链增益",
@@ -163,7 +163,7 @@ def build_i18n_files() -> dict[str, dict]:
                 "rhino": {"name": "猩紅石像 (紅Buff)"},
                 "mushroom": {"name": "蔚藍石像 (藍Buff)"},
                 "stump": {"name": "魔種蜥蜴"},
-                "bee": {"name": "魔種烈雉"},
+                "bee": {"name": "魔種野豬 (三豬)"},
                 "serpen": {
                     "name": "暴君 / 暗影暴君",
                     "buff_desc": "擊殺暴君後全隊獲得君臨閃電鏈增益",
@@ -183,7 +183,7 @@ def build_i18n_files() -> dict[str, dict]:
                 "rhino": {"name": "진홍 석상 (레드 버프)"},
                 "mushroom": {"name": "푸른 석상 (블루 버프)"},
                 "stump": {"name": "마종 도마뱀"},
-                "bee": {"name": "마종 불새"},
+                "bee": {"name": "마종 멧돼지"},
                 "serpen": {
                     "name": "폭군 / 암영 폭군",
                     "buff_desc": "처치 시 팀 전체에 번개 연쇄 버프 부여",
@@ -203,7 +203,7 @@ def build_i18n_files() -> dict[str, dict]:
                 "rhino": {"name": "Red Sentinel (Red Buff)"},
                 "mushroom": {"name": "Blue Sentinel (Blue Buff)"},
                 "stump": {"name": "Jungle Lizard"},
-                "bee": {"name": "Crimson Bird"},
+                "bee": {"name": "Jungle Boars"},
                 "serpen": {
                     "name": "Tyrant / Shadow Tyrant",
                     "buff_desc": "Grants team-wide lightning chain aura upon slaying Tyrant",
@@ -244,6 +244,14 @@ def do_package() -> None:
             raise FileNotFoundError(f"Missing {src}")
         shutil.copy2(src, CRATE_ROOT / fname)
     print("[PACK] Mirrored mod.mod_info, mod.override_info, README.md to crate root.")
+
+    # Mirror setting files (game_setting + map_setting) from crate assets -> deploy dir
+    (DEPLOY_DIR / "setting").mkdir(parents=True, exist_ok=True)
+    for sf in ("game_setting.game_setting", "map_setting.map_setting"):
+        src = ASSETS_DIR / "setting" / sf
+        if src.exists():
+            shutil.copy2(src, DEPLOY_DIR / "setting" / sf)
+    print("[PACK] Synced setting/game_setting.game_setting and setting/map_setting.map_setting.")
 
     # Copy compiled release DLL
     dll_src = CRATE_ROOT / "target" / "release" / "kings_gorge.dll"

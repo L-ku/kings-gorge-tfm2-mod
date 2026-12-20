@@ -173,56 +173,23 @@ pub fn format_grid_for_schema(bits: &[u32; 30], schema: GridSchema, use_cluster_
     }
 }
 
-fn maybe_write_schema_diag(doc: &StableJsonDoc<'_>) {
-    static WROTE_ONCE: AtomicBool = AtomicBool::new(false);
-    if WROTE_ONCE.swap(true, Ordering::Relaxed) {
-        return;
-    }
-    let path = crate::config::config_path().with_file_name("map_schema_diag.txt");
-    if path.exists() {
-        return;
-    }
-    let fields = [
-        "walls", "bushes", "regions", "region_adj", "region_dist",
-        "region_centers", "is_line_region", "lane_regions",
-        "nexus_pos", "fountains", "lanes", "towers", "camps",
-    ];
-    let mut report = String::new();
-    for f in fields {
-        let val = doc.get_json(f).unwrap_or_else(|| "<None>".to_string());
-        let snip: String = val.chars().take(180).collect();
-        report.push_str(&format!("{f} (len={}): {snip}\n", val.len()));
-    }
-    if let Some(p) = path.parent() {
-        let _ = std::fs::create_dir_all(p);
-    }
-    let _ = std::fs::write(path, report);
-}
-
 /// Pre-computed, host-schema-matched JSON payloads computed ONCE on the first MOBA match.
-/// Eliminates all per-match `doc.get_json()`, BFS clustering, string allocations, and disk writes
-/// during rapid career day-advances!
+/// Eliminates all per-match `doc.get_json()`, string allocations, and disk I/O during
+/// rapid career day-advances!
 struct CachedMapPayload {
     walls: String,
-    bushes: String,
     fountains: String,
     apply_towers: bool,
     apply_camps: bool,
 }
 
 static CACHED_PAYLOAD: OnceLock<CachedMapPayload> = OnceLock::new();
-static WROTE_APPLY_DIAG: AtomicBool = AtomicBool::new(false);
 
 fn build_cached_payload(doc: &StableJsonDoc<'_>) -> CachedMapPayload {
     let walls = doc
         .get_json("walls")
         .map(|s| format_grid_for_schema(&map_data::WALL_COL_BITS, detect_grid_schema(&s), false))
         .unwrap_or_else(|| map_data::WALLS_JSON.to_string());
-
-    let bushes = doc
-        .get_json("bushes")
-        .map(|s| format_grid_for_schema(&map_data::BUSH_COL_BITS, detect_grid_schema(&s), true))
-        .unwrap_or_else(|| map_data::BUSHES_JSON.to_string());
 
     let fountains = if let Some(f_sample) = doc.get_json("fountains") {
         let commas_in_first = f_sample
@@ -253,7 +220,6 @@ fn build_cached_payload(doc: &StableJsonDoc<'_>) -> CachedMapPayload {
 
     CachedMapPayload {
         walls,
-        bushes,
         fountains,
         apply_towers,
         apply_camps,
@@ -268,74 +234,25 @@ impl StableMapCustomizer for KingsGorgeMapCustomizer {
         if mode != Some(GameModeKindV1::Moba) {
             return;
         }
-        let t0 = std::time::Instant::now();
 
-        maybe_write_schema_diag(doc);
+        let payload = CACHED_PAYLOAD.get_or_init(|| {
+            NEEDS_SDK_MID_HG.store(true, Ordering::Relaxed);
+            NEEDS_SDK_EXTRA_CAMPS.store(true, Ordering::Relaxed);
+            build_cached_payload(doc)
+        });
 
-        let payload = CACHED_PAYLOAD.get_or_init(|| build_cached_payload(doc));
-        let log_this_once = !WROTE_APPLY_DIAG.swap(true, Ordering::Relaxed);
-
-        if !log_this_once {
-            // Ultra-fast zero-alloc, zero-disk-I/O path for all subsequent career/league matches!
-            let _ = doc.set_json("walls", &payload.walls);
-            let _ = doc.set_json("bushes", &payload.bushes);
-            let _ = doc.set_json("regions", map_data::REGIONS_JSON);
-            let _ = doc.set_json("region_adj", map_data::REGION_ADJ_JSON);
-            let _ = doc.set_json("region_dist", map_data::REGION_DIST_JSON);
-            let _ = doc.set_json("region_centers", map_data::REGION_CENTERS_JSON);
-            let _ = doc.set_json("is_line_region", map_data::IS_LINE_REGION_JSON);
-            let _ = doc.set_json("lane_regions", map_data::LANE_REGIONS_JSON);
-            let _ = doc.set_json("nexus_pos", map_data::NEXUS_POS_JSON);
-            let _ = doc.set_json("fountains", &payload.fountains);
-            let _ = doc.set_json("lanes", map_data::LANES_JSON);
-            if payload.apply_towers {
-                let _ = doc.set_json("towers", map_data::TOWERS_NATIVE_JSON);
-            }
-            if payload.apply_camps {
-                let _ = doc.set_json("camps", map_data::CAMPS_NATIVE_JSON);
-            }
-            let p = crate::state::perf();
-            p.customize_calls.fetch_add(1, Ordering::Relaxed);
-            p.customize_ns.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
-            return;
-        }
-
-        // First match in process: verify every field commits cleanly & write diagnostic report ONCE.
-        let mut log = String::new();
-        fn set_log(log: &mut String, doc: &mut StableJsonDoc<'_>, key: &str, val: &str) {
-            let ok = doc.set_json(key, val);
-            log.push_str(&format!("{key}: ok={ok} (len={})\n", val.len()));
-        }
-
-        set_log(&mut log, doc, "walls", &payload.walls);
-        set_log(&mut log, doc, "bushes", &payload.bushes);
-        set_log(&mut log, doc, "regions", map_data::REGIONS_JSON);
-        set_log(&mut log, doc, "region_adj", map_data::REGION_ADJ_JSON);
-        set_log(&mut log, doc, "region_dist", map_data::REGION_DIST_JSON);
-        set_log(&mut log, doc, "region_centers", map_data::REGION_CENTERS_JSON);
-        set_log(&mut log, doc, "is_line_region", map_data::IS_LINE_REGION_JSON);
-        set_log(&mut log, doc, "lane_regions", map_data::LANE_REGIONS_JSON);
-        set_log(&mut log, doc, "nexus_pos", map_data::NEXUS_POS_JSON);
-        set_log(&mut log, doc, "fountains", &payload.fountains);
-        set_log(&mut log, doc, "lanes", map_data::LANES_JSON);
-
+        // Ultra-fast zero-alloc, zero-disk-I/O path for every career & live match.
+        // Preserves host's native `bushes` & `regions` so TFM2 0.8.0's engine-side
+        // `hide.rs` bush table stays 100% synchronized with our baked `visible_view`!
+        let _ = doc.set_json("walls", &payload.walls);
+        let _ = doc.set_json("nexus_pos", map_data::NEXUS_POS_JSON);
+        let _ = doc.set_json("fountains", &payload.fountains);
+        let _ = doc.set_json("lanes", map_data::LANES_JSON);
         if payload.apply_towers {
-            set_log(&mut log, doc, "towers", map_data::TOWERS_NATIVE_JSON);
+            let _ = doc.set_json("towers", map_data::TOWERS_NATIVE_JSON);
         }
-        NEEDS_SDK_MID_HG.store(true, Ordering::Relaxed);
-
         if payload.apply_camps {
-            set_log(&mut log, doc, "camps", map_data::CAMPS_NATIVE_JSON);
+            let _ = doc.set_json("camps", map_data::CAMPS_NATIVE_JSON);
         }
-        NEEDS_SDK_EXTRA_CAMPS.store(true, Ordering::Relaxed);
-
-        let diag_path = crate::config::config_path().with_file_name("map_apply_diag.txt");
-        if let Some(p) = diag_path.parent() {
-            let _ = std::fs::create_dir_all(p);
-        }
-        let _ = std::fs::write(diag_path, log);
-        let p = crate::state::perf();
-        p.customize_calls.fetch_add(1, Ordering::Relaxed);
-        p.customize_ns.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
     }
 }
